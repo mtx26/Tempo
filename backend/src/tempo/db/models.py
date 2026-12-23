@@ -483,8 +483,8 @@ class ActivityRow(Base):
     occurrence_key: Mapped[str | None] = mapped_column(String(40))
     """Original start (UTC ISO) of a series occurrence: stable identity across edits."""
     indoor: Mapped[bool] = mapped_column(default=False, server_default="false")
-    """Trainings: the daylight conditions are only for outdoor ones (default,
-    ``domain.ops.daylight``)."""
+    """Trainings: the daylight is only for outdoor ones (default,
+    ``planning.service._daylight``)."""
     late_allowed: Mapped[bool | None] = mapped_column(
         default=_default_late_allowed, server_default="true"
     )
@@ -607,7 +607,7 @@ class ConditionRow(Base):
     ``activity_id`` NULL), one category or one activity, over ``ranges`` (one of them suffices):
     ``{days?, from?, to?, start?, end?}`` in local wall-clock time, or ``{after: activity id}``
     (avoided strict: never before the end of that activity, the order). Its source says who
-    writes it (``user``, ``coach``, ``daylight``, ``time``: the time the user gave to the
+    writes it (``user``, ``coach``, ``time``: the time the user gave to the
     activity, ``domain.ops.given_time``): a writer replaces only its own conditions.
     ``trips``: a condition of the journeys (every one, or those to and from ``activity_id``),
     what a journey is in ``criteria`` (``transport.itinerary.Criteria``), when it applies in
@@ -624,7 +624,7 @@ class ConditionRow(Base):
         CheckConstraint("(criteria IS NULL) = (NOT trips)", name="criteria"),
         CheckConstraint("trips OR jsonb_array_length(ranges) > 0", name="ranges"),
         CheckConstraint("weight IS NULL OR weight >= 0", name="weight"),
-        CheckConstraint("source IN ('user', 'coach', 'daylight', 'time')", name="source"),
+        CheckConstraint("source IN ('user', 'coach', 'time')", name="source"),
     )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     wanted: Mapped[bool]

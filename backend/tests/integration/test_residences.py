@@ -1,7 +1,6 @@
 """Residences, alternation and transport access points through the operation catalogue
 (what the AI uses in conversation), on a real PostgreSQL. Generic test data only."""
 
-import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -10,9 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tempo.assistant.catalog import OpContext, run_operation
-from tempo.db.models import ConditionRow, NotificationRow
+from tempo.db.models import NotificationRow
 from tempo.db.store import access_routing, digest, notify, set_setting
-from tempo.planning.service import build_input, replan
+from tempo.planning.service import build_input, load_rules, replan
 from tempo.transport.itinerary import TripQuery, find_trips
 from tempo.transport.routing import PlanPage, PlanRequest
 from tests.integration.conftest import add_class
@@ -649,12 +648,10 @@ def test_unequal_base_locations_and_the_base_location_of_the_day(session: Sessio
         },
     )["result"]["activity"]["id"]
     light = {
-        c.ranges[0]["from"]: c.ranges[0]["start"]
-        for c in session.scalars(
-            select(ConditionRow).where(
-                ConditionRow.activity_id == uuid.UUID(training), ConditionRow.source == "daylight"
-            )
-        )
+        f"{span.start.astimezone(TZ):%Y-%m-%d}": f"{span.start.astimezone(TZ):%H:%M}"
+        for c in load_rules(session, NOW, NOW + timedelta(days=14), TZ).conditions
+        if c.activity == training and c.wanted
+        for span in c.spans
     }
     assert light["2026-12-12"] < "08:00" < light["2026-12-13"]  # east, then home
     routing = Geocoding([])

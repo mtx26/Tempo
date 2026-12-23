@@ -22,7 +22,7 @@ from tempo.db.models import (
     ScheduleVersion,
 )
 from tempo.db.store import set_setting
-from tempo.domain.ops import daylight, logged
+from tempo.domain.ops import logged
 from tempo.planning.engine import OutcomeStatus, PlanningOutcome
 from tempo.planning.service import (
     PlanningNotConfiguredError,
@@ -107,8 +107,6 @@ def seed(session: Session) -> ActivityRow:
             place_id="club",
         )
     )
-    session.flush()
-    daylight(session, training, TZ)  # outdoor: its daylight conditions
     session.flush()
     return task
 

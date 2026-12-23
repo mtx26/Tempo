@@ -102,7 +102,6 @@ from tempo.domain.ops import (
     complete_block,
     continuation_rule,
     create_series,
-    daylight,
     delete_activity,
     end_series_before,
     given_at,
@@ -1114,10 +1113,7 @@ def _settle(ctx: OpContext, row: ActivityRow, *, waits: bool = False) -> None:
     or a reopening; restored, such a race is not known to wait any more (§12)."""
     if row.status not in ACTIVE_STATES:
         return
-    status = "to_confirm" if row.duration_minutes is None or waits else "active"
-    if status != row.status:
-        row.status = status
-        daylight(ctx.session, row, ctx.tz)
+    row.status = "to_confirm" if row.duration_minutes is None or waits else "active"
 
 
 def _bounds(
@@ -1267,7 +1263,6 @@ def _put(
     if body.source is None or body.external_id is None:
         row = ActivityRow(id=ctx.new_id(), source="assistant", **values)
         ctx.session.add(row)
-        daylight(ctx.session, row, ctx.tz)
         return row, {}
     earlier = {
         str(ref): id_
@@ -1529,8 +1524,8 @@ def _at_time(ctx: OpContext, row: ActivityRow, begin: datetime) -> None:
     strict condition, user's decisions of 21/12 and 22/12, #43) for its duration, what remains
     due for study or a task (21/12), its window widened to it when the time falls outside (the
     user's word wins); only the deadline of study or a task is never exceeded without the
-    user's agreement (refused: pushed back in the same request, it applies first). Its
-    daylight follows the widened window (§8). Split in sessions, it gets no single time."""
+    user's agreement (refused: pushed back in the same request, it applies first). Split in
+    sessions, it gets no single time."""
     if row.split:
         raise OpError(SPLIT_TIMES)
     if row.kind in WORK_CATEGORIES:
@@ -1540,7 +1535,6 @@ def _at_time(ctx: OpContext, row: ActivityRow, begin: datetime) -> None:
     if minutes is None:
         raise OpError("durée non précisée")
     end = begin + timedelta(minutes=minutes)
-    window = row.earliest_start_at, row.latest_end_at
     if row.latest_end_at is not None and end > row.latest_end_at:
         if row.kind in WORK_CATEGORIES:
             raise OpError(
@@ -1550,8 +1544,6 @@ def _at_time(ctx: OpContext, row: ActivityRow, begin: datetime) -> None:
         row.latest_end_at = end
     row.earliest_start_at = min(row.earliest_start_at, begin)
     given_time(ctx.session, row, begin, minutes, ctx.tz)
-    if (row.earliest_start_at, row.latest_end_at) != window:
-        daylight(ctx.session, row, ctx.tz)
 
 
 def _time_kept(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> None:
@@ -1638,9 +1630,6 @@ def _apply_time_changes(
     timed = changed or body.duration_minutes is not None or body.restore
     if timed and row.latest_end_at <= ctx.now:
         raise OpError("horaire déjà passé : donnez un jour ou une fenêtre à venir")
-    moved = {"scheduling", "window"} & set(changed)
-    if body.restore or moved or {body.place_id, body.indoor} != {None}:
-        daylight(ctx.session, row, ctx.tz)
     return changed
 
 
@@ -1911,7 +1900,6 @@ def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
         raise OpError(f"activité déjà {_STATUS_WORDS[row.status]}")
     if row.series_id is None or body.scope == "occurrence":
         close(ctx.session, row, "cancelled")
-        daylight(ctx.session, row, ctx.tz)
         return {"cancelled": 1, "title": row.title}
     series = ctx.session.get(RecurrenceSeriesRow, row.series_id)
     if series is None:
@@ -2044,7 +2032,6 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     for item in row.sessions:
         if item in started or item.state in REPORTED:
             item.state = body.outcome
-    daylight(ctx.session, row, ctx.tz)
     return {"activity": activity_out(row)}
 
 

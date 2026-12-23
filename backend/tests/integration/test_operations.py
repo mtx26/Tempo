@@ -854,37 +854,6 @@ def test_a_time_outside_the_window_of_a_flexible_event_widens_it(session: Sessio
     )
 
 
-def test_the_daylight_of_a_training_follows_its_window_widened_by_a_time(
-    session: Session,
-) -> None:
-    """An outdoor training of Monday given a time Wednesday: its window widens to it, its
-    daylight conditions with it (one per local day, §8), kept once its time is removed."""
-    seed(session)
-    run = ok(
-        session,
-        "create_event",
-        title="Footing",
-        kind="training",
-        scheduling="flexible",
-        duration_minutes=60,
-        window_start="2026-12-07T14:00",
-        window_end="2026-12-07T20:00",
-    )["activity"]
-
-    def days() -> list[str]:
-        return [
-            c["ranges"][0]["from"]
-            for c in ok(session, "get_rules")["conditions"]
-            if c["activity_id"] == run["id"] and c["source"] == "daylight"
-        ]
-
-    assert sorted(days()) == ["2026-12-07"]
-    ok(session, "update_event", activity_id=run["id"], start="2026-12-09T15:00")
-    (time,) = [c for c in ok(session, "get_rules")["conditions"] if c["source"] == "time"]
-    ok(session, "delete_condition", id=time["id"])
-    assert sorted(days()) == ["2026-12-07", "2026-12-08", "2026-12-09"]
-
-
 def test_a_time_after_the_deadline_pushed_back_in_the_same_request_names_it_exceeded(
     session: Session,
 ) -> None:

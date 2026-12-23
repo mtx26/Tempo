@@ -640,8 +640,8 @@ Règles du modèle :
   condition datée dont les dates sont passées ne s'applique plus.
   Jamais appliquées aux heures fixes, éléments commencés, ni aux trajets. La
   nuit (« Nuit », évitée stricte pour tout, 22:00-06:00 par défaut) en est une. `source` dit
-  qui l'écrit (`user`, `coach` : jour conseillé et ordre de la semaine, `daylight` : lumière
-  du jour d'un entraînement dehors, `time` : l'heure donnée par l'utilisateur) ; chaque
+  qui l'écrit (`user`, `coach` : jour conseillé et ordre de la semaine, `time` : l'heure
+  donnée par l'utilisateur) ; chaque
   écrivain ne remplace que ses conditions, une
   condition modifiée à la main garde sa source.
 - **Conditions de trajet** (`slot.trips`, depuis le 03/12/2026 ; les préférences de
@@ -657,12 +657,12 @@ Règles du modèle :
   toujours ; pas d'heures, elles sont dans `criteria`). Stricte : un trajet qui la manque n'est
   jamais pris ; souple : il paie son poids (`PREFERRED_WEIGHT` par défaut). Évaluées hors du
   modèle CP-SAT (§7, §8).
-- Lumière du jour : un entraînement flexible actif dehors (`indoor` faux) reçoit une condition
-  voulue par jour local de sa fenêtre, du lever au coucher du soleil à son lieu (sinon le lieu
-  de base de ce jour ; `astral`), poids `DAYLIGHT_WEIGHT` (30 000), source `daylight`, écrites
-  par `domain.ops.daylight` à sa création et quand sa fenêtre, son lieu, `indoor`, sa catégorie,
-  son mode ou son statut change (catalogue, séries, services, propositions),
-  jamais à chaque calcul ; supprimées s'il n'est plus un entraînement dehors actif.
+- Lumière du jour : un entraînement flexible actif dehors (`indoor` faux) est voulu, chaque
+  jour local de sa fenêtre, du lever au coucher du soleil à son lieu (sinon le lieu de base de
+  ce jour ; `astral`), poids `DAYLIGHT_WEIGHT` (30 000). Elle est lue à chaque calcul
+  (`planning.service._daylight`), jamais enregistrée : elle suit la fenêtre, le lieu et les
+  résidences tels qu'ils sont (#66). Un entraînement sans échéance la reçoit aussi. Pour s'en
+  passer : `indoor`.
 - Une seule sorte de donnée (décision de l'utilisateur du 03/12) :
   l'activité. Catégorie (`study`, `task`, `training`, `race`, `personal`, `class` : un cours,
   ni travail ni portée d'une condition, son heure fixe), mode
@@ -1300,8 +1300,8 @@ Résidences multiples (générique, rien de personnel dans le code) :
   (`get_residence_schedule`).
 - **Entraînements** : aucune préférence automatique de jour ni de moment (jours sans cours,
   entre deux cours, matin : retirés le 03/12/2026, avec le réglage `training_preferences`).
-  Une séance extérieure (`indoor` faux) porte ses conditions de lumière du jour (§5), données
-  visibles et modifiables : préférence forte, jamais interdiction (§8). Le jour conseillé et
+  Une séance extérieure (`indoor` faux) suit la lumière du jour (§5), lue à chaque calcul :
+  préférence forte, jamais interdiction (§8). Le jour conseillé et
   l'ordre de la semaine du coach sont ses conditions (source `coach`) ; la semaine reste la
   fenêtre de la séance.
 - **Heures transmises au modèle** : les horodatages des résultats d'outils sont convertis
@@ -2535,7 +2535,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 | B14 Notifications | Partiel | Rappel relatif qui suit sa cible, sans doublon ; une notification en direct par trajet, ouverte `departure_notice_minutes` (60) avant le départ (#6) ; « Tu vas au cours ? » avec des boutons qui répondent à Lia ; questions et problèmes par Lia (#36 ; `test_lia_inbox.py`, `homeassistant/tests/test_notify_bridge.py`) ; livraison aux téléphones choisis, demande de position au seul téléphone du tracker (#46). **Non vérifié en vrai** : avec la vraie boucle de Lia et son modèle, sur un vrai téléphone, et sur un vrai trajet (notification en direct, départ, à bord, fin, bus manqué : #46, #10, #4, #6). |
 | B15 Autonomie | Vérifié (hors ligne) | Jobs testés sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés par pas de 10 min, PostgreSQL réel, cours déplacé dans son agenda, panne de routage, travail déclaré chaque soir : jobs sains, rappels émis une fois par échéance, aucune séance sur un cours, croissance bornée, cycle le plus long sous `2 × WORKER_SOLVER_SECONDS` (`tests/integration/test_soak.py`). Durée réelle d'un cycle : à remesurer, jamais mesurée en temps réel sur le serveur (« Mesures de référence »). |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history` (catalogue ; `test_decisions.py`, `test_operations.py`, `test_catalog_characterization.py`). |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel ; migrations : schéma fusionné `0037`, puis `0038` à `0046`, montée et descente au-dessus de `0037`, migrations concurrentes (`tests/integration/test_persistence.py`) ; jetons distincts (`config.py`) ; pile Swarm `assistant` dans mtx26/infrastructure (`portainer/assistant/`), suivie par Git via Portainer ; images `tempo-backend` et `tempo-routing` testées sur `main`, puis promues `X.Y.Z` par l'étiquette `vX.Y.Z` (docs/releasing.md) ; `postgres:16.16-alpine3.24` épinglée ; intégration installée par HACS depuis ce dépôt. Sauvegarde et `restore_drill.sh` : dans mtx26/infrastructure (`portainer/assistant/backup/`), exercés le 01/12 contre une base jetable. **Non fait** : exercice de restauration sur le serveur de production (à vérifier dans mtx26/infrastructure). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel ; migrations : schéma fusionné `0037`, puis `0038` à `0047`, montée et descente au-dessus de `0037`, migrations concurrentes (`tests/integration/test_persistence.py`) ; jetons distincts (`config.py`) ; pile Swarm `assistant` dans mtx26/infrastructure (`portainer/assistant/`), suivie par Git via Portainer ; images `tempo-backend` et `tempo-routing` testées sur `main`, puis promues `X.Y.Z` par l'étiquette `vX.Y.Z` (docs/releasing.md) ; `postgres:16.16-alpine3.24` épinglée ; intégration installée par HACS depuis ce dépôt. Sauvegarde et `restore_drill.sh` : dans mtx26/infrastructure (`portainer/assistant/backup/`), exercés le 01/12 contre une base jetable. **Non fait** : exercice de restauration sur le serveur de production (à vérifier dans mtx26/infrastructure). |
 
 ### Limites et écarts connus
 
@@ -2689,15 +2689,14 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
   à heure fixe ; une heure au-delà de l'horizon n'apparaît dans le calendrier qu'une fois
   l'horizon atteint.
 - **Lumière du jour sans lieu ni base.** Un entraînement flexible dehors sans lieu, un jour où
-  aucun lieu de base n'est déclaré, n'a pas de condition de lumière pour ce jour ; déclarer
-  ensuite une base ne la pose pas : elle n'est écrite qu'à la création ou à la modification de
-  l'entraînement (`domain/ops.py`, `daylight`).
+  aucun lieu de base n'est déclaré, n'a pas de lumière du jour ce jour-là ; elle arrive au
+  calcul qui suit la déclaration d'une base.
 
 **Exploitation et tests**
 
 - **Versions.** La version du code se lit dans `backend/pyproject.toml` et
   `custom_components/tempo/manifest.json`, celle en production dans mtx26/infrastructure
-  (`portainer/assistant/stack.yml`) ; dernière migration : `0046_no_ical_feed`.
+  (`portainer/assistant/stack.yml`) ; dernière migration : `0047_daylight_with_the_plan`.
 - **CI.** Chaque release pose `X.Y.Z` et `latest` sur les images de `main` déjà testées
   (`.github/workflows/ci.yml`) ; Claude Code à la demande est présent
   (`.github/workflows/claude.yml`) ; la validation HACS ignore encore `topics`

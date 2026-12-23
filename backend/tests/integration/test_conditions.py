@@ -9,11 +9,19 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from tempo.db.models import ActivityRow, ConditionRow, PlanItemRow, ScheduleVersion
-from tempo.planning.service import replan
+from tempo.db.models import (
+    ActivityRow,
+    BaseLocationRow,
+    ConditionRow,
+    PlaceRow,
+    PlanItemRow,
+    ScheduleVersion,
+)
+from tempo.planning.service import load_rules, replan
+from tests.integration.conftest import residences
 from tests.integration.test_operations import ok
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.test_engine import FakeRouting
@@ -295,20 +303,24 @@ def test_the_order_survives_an_absent_session(session: Session) -> None:
     assert placed is not None and before is not None and placed >= before + timedelta(hours=1)
 
 
-def daylight_of(session: Session, activity: str) -> list[ConditionRow]:
-    """Its daylight conditions, by day."""
-    found = session.scalars(
-        select(ConditionRow).where(
-            ConditionRow.activity_id == uuid.UUID(activity), ConditionRow.source == "daylight"
+def daylight_of(session: Session, activity: str) -> dict[str, tuple[str, str]]:
+    """The daylight the planner reads for an activity: local day -> (sunrise, sunset)."""
+    found = load_rules(session, NOW, NOW + timedelta(days=14), TZ).conditions
+    return {
+        f"{span.start.astimezone(TZ):%Y-%m-%d}": (
+            f"{span.start.astimezone(TZ):%H:%M}",
+            f"{span.end.astimezone(TZ):%H:%M}",
         )
-    )
-    return sorted(found, key=lambda c: str(c.ranges[0]["from"]))
+        for c in found
+        if c.activity == activity and c.wanted and c.weight == 30_000
+        for span in c.spans
+    }
 
 
-def test_the_daylight_of_an_outdoor_training_follows_its_writes(session: Session) -> None:
-    """One wanted condition per local day of its window, sunrise to sunset at its place (else
-    the residence), weight 30 000; recalculated when its window or place changes, removed
-    indoors; a change by hand holds until the next recalculation."""
+def test_the_daylight_of_an_outdoor_training_is_read_with_the_plan(session: Session) -> None:
+    """Sunrise to sunset on each local day of its window, at its place (else the residence),
+    weight 30 000: it follows the window and the place as they are, none indoors, and nothing
+    is stored."""
     seed(session)
     created = ok(
         session,
@@ -323,33 +335,46 @@ def test_the_daylight_of_an_outdoor_training_follows_its_writes(session: Session
         travel_back=False,
     )["activity"]["id"]
     two = daylight_of(session, created)
-    assert [c.ranges[0]["from"] for c in two] == ["2026-12-10", "2026-12-11"]
-    assert all(c.wanted and c.weight == 30_000 and len(c.ranges) == 1 for c in two)
-    (light,) = two[0].ranges
-    assert "08:00" < light["start"] < "09:00" and "16:00" < light["end"] < "17:00"
+    assert sorted(two) == ["2026-12-10", "2026-12-11"]
+    rise, sunset = two["2026-12-10"]
+    assert "08:00" < rise < "09:00" and "16:00" < sunset < "17:00"
     plan(session)
     start = start_of(session, created)
-    assert start is not None and light["start"] <= start.strftime("%H:%M")
-    manual = {"from": "2026-12-10", "to": "2026-12-10", "start": "12:00", "end": "13:00"}
-    by_hand = ok(
-        session,
-        "set_condition",
-        id=str(two[0].id),
-        wanted=True,
-        activity_id=created,
-        ranges=[manual],
-    )["condition"]
-    assert by_hand["source"] == "daylight"  # still a daylight condition
-    ok(session, "update_event", activity_id=created, title="Footing long")  # not recalculated
-    assert daylight_of(session, created)[0].ranges == [manual]
+    assert start is not None and rise <= start.strftime("%H:%M")
     ok(session, "update_event", activity_id=created, window_end=at(10, 22).isoformat())
-    (one,) = daylight_of(session, created)
-    assert one.ranges[0]["from"] == "2026-12-10" and one.ranges[0] != manual
-    ok(session, "update_event", activity_id=created, place_id="club")
-    (moved,) = daylight_of(session, created)
-    assert moved.id != one.id  # recalculated at the club
+    assert sorted(daylight_of(session, created)) == ["2026-12-10"]
+    stored = select(ConditionRow).where(ConditionRow.activity_id == uuid.UUID(created))
+    assert not session.scalars(stored).all()
     ok(session, "update_event", activity_id=created, indoor=True)
-    assert daylight_of(session, created) == []
+    assert daylight_of(session, created) == {}
+
+
+def test_the_daylight_follows_a_residence_declared_afterwards(session: Session) -> None:
+    """Issue #66: a training created before any residence has its daylight as soon as one is
+    declared, and that of the new one when it changes."""
+    session.add_all(
+        [
+            PlaceRow(id="home", name="Kot", latitude=50.668, longitude=4.612),
+            PlaceRow(id="east", name="Est", latitude=50.0, longitude=15.0),
+        ]
+    )
+    session.flush()
+    created = ok(
+        session,
+        "create_event",
+        kind="training",
+        title="Footing",
+        scheduling="flexible",
+        duration_minutes=45,
+        window_start=at(10, 6).isoformat(),
+        window_end=at(10, 22).isoformat(),
+    )["activity"]["id"]
+    assert daylight_of(session, created) == {}
+    residences(session, "home")
+    home = daylight_of(session, created)["2026-12-10"]
+    session.execute(delete(BaseLocationRow))
+    residences(session, "east")
+    assert daylight_of(session, created)["2026-12-10"] < home  # further east: earlier
 
 
 def test_a_time_given_holds_the_activity_with_its_other_conditions(

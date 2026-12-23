@@ -24,6 +24,7 @@ Persistence rules:
 
 import math
 import uuid
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
@@ -32,7 +33,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from tempo.const import DEPARTURE_LOOKAHEAD, SESSION_SETTING, WORK_CATEGORIES
+from tempo.const import DAYLIGHT_WEIGHT, DEPARTURE_LOOKAHEAD, SESSION_SETTING, WORK_CATEGORIES
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
@@ -47,6 +48,7 @@ from tempo.db.store import (
     active_version,
     attended,
     audit,
+    base_locations,
     declared_stays,
     digest,
     get_setting,
@@ -218,7 +220,8 @@ class Rules:
 def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -> Rules:
     """Every condition of the schedule (those of the journeys: ``store.trip_conditions``; of
     an activity, only one still to place; a dated one whose dates are over, none), its ranges
-    expanded on the local days from ``start`` to ``end`` and ``NEAR`` around."""
+    expanded on the local days from ``start`` to ``end`` and ``NEAR`` around, with the daylight
+    of the outdoor trainings (``_daylight``)."""
     days = _days(start - NEAR, end + NEAR, tz)
     placeable = select(ActivityRow.id).where(
         ActivityRow.status == "active", ActivityRow.ends_after(start)
@@ -229,9 +232,21 @@ def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -
             or_(ConditionRow.activity_id.is_(None), ConditionRow.activity_id.in_(placeable)),
         )
     )
+    stated = [
+        (
+            row.wanted,
+            row.weight,
+            row.category,
+            row.activity_id,
+            [Range.model_validate(item) for item in row.ranges],
+        )
+        for row in rows
+    ] + [
+        (True, DAYLIGHT_WEIGHT, None, activity, [light])
+        for activity, light in _daylight(session, days, start, tz)
+    ]
     conditions = []
-    for row in rows:
-        ranges = [Range.model_validate(item) for item in row.ranges]
+    for wanted, weight, category, activity, ranges in stated:
         timed = [r for r in ranges if r.after is None]
         spans = [span for day in days for r in timed if (span := r.on(day, tz)) is not None]
         dated = bool(timed) and all(r.dated() for r in timed)
@@ -239,10 +254,10 @@ def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -
             continue  # its dates are over: a time given and gone no longer holds its activity
         conditions.append(
             Condition(
-                row.wanted,
-                row.weight,
-                row.category,
-                None if row.activity_id is None else str(row.activity_id),
+                wanted,
+                weight,
+                category,
+                None if activity is None else str(activity),
                 tuple(sorted(spans, key=lambda i: utc(i.start))),
                 tuple(
                     Interval(local_midnight(day, tz), end_of_day(day, tz))
@@ -255,6 +270,54 @@ def load_rules(session: Session, start: datetime, end: datetime, tz: ZoneInfo) -
             )
         )
     return Rules(conditions)
+
+
+def _daylight(
+    session: Session, days: list[date], start: datetime, tz: ZoneInfo
+) -> Iterator[tuple[uuid.UUID, Range]]:
+    """Daylight (§5): an active flexible outdoor training still to place is wanted from sunrise
+    to sunset at its place, else at the base location of the day, on each of ``days`` in its
+    window. Read with the plan, never stored: it follows the window, the place and the
+    residences as they are now (#66)."""
+    from astral import Observer
+    from astral.sun import sun
+
+    rows = session.scalars(
+        select(ActivityRow).where(
+            ActivityRow.status == "active",
+            ActivityRow.ends_after(start),
+            ActivityRow.kind == "training",
+            ActivityRow.scheduling == "flexible",
+            ActivityRow.indoor.is_(False),
+        )
+    ).all()
+    if not rows:
+        return
+    directory = place_directory(session)
+    bases = base_locations(session, directory)
+    for row in rows:
+        place = None if row.place_id is None else directory.get(row.place_id)
+        first = row.earliest_start_at.astimezone(tz).date()
+        for day in days:
+            if day < first or (
+                row.latest_end_at is not None
+                and utc(local_midnight(day, tz)) >= utc(row.latest_end_at)
+            ):
+                continue
+            where = place or next((b.place for b in bases if b.covers(day)), None)
+            if where is None:
+                continue
+            spot = where.coordinates
+            times = sun(Observer(spot.lat, spot.lon), date=day, tzinfo=tz)
+            yield (
+                row.id,
+                Range(
+                    from_=day.isoformat(),
+                    to=day.isoformat(),
+                    start=times["sunrise"].strftime("%H:%M"),
+                    end=times["sunset"].strftime("%H:%M"),
+                ),
+            )
 
 
 @dataclass(frozen=True, slots=True)

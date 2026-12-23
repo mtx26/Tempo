@@ -81,7 +81,7 @@ classDiagram
     trips: bool
     criteria: json?
     ranges: json
-    source: str #123;user, coach, daylight, time#125;
+    source: str #123;user, coach, time#125;
     note: text
     created_at: timestamptz
   }

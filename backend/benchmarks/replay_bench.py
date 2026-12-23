@@ -64,7 +64,7 @@ from tempo.db.models import (
 )
 from tempo.db.store import access_routing, place_directory, set_base_locations, set_setting
 from tempo.domain.models import FixedEvent, Range
-from tempo.domain.ops import daylight, set_conditions
+from tempo.domain.ops import set_conditions
 from tempo.planning import engine, planner, service
 from tempo.planning.profiles import Key, Wanted, context_hash, day_query, wanted
 from tempo.scheduler.solver import solve
@@ -427,9 +427,6 @@ def seed(session: Session, number: int, tolerance: int) -> None:
         for subject, minutes, deadline in TASKS
     )
     session.flush()
-    for row in session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")):
-        daylight(session, row, TZ)
-    session.flush()
 
 
 def add_class(session: Session, title: str, start: datetime, end: datetime, where: str) -> None:
@@ -632,7 +629,6 @@ def wide_windows(session: Session, now: datetime) -> datetime:
     for row in session.scalars(select(ActivityRow).where(ActivityRow.scheduling != "fixed")):
         if row.kind not in ("race", "study", "task"):  # the study keeps its deadlines
             row.earliest_start_at, row.latest_end_at = now, end
-            daylight(session, row, TZ)
     session.flush()
     return now
 

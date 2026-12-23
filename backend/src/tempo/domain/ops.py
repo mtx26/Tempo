@@ -15,9 +15,8 @@ One implementation per business rule (no duplicate logic between HTTP routes and
   rebuilt; editing one occurrence, the following ones or the whole series (a series replaced
   from one occurrence keeps the bounds of its rule); a recurring goal is a series whose
   occurrences last their period (``per``);
-- conditions written for an activity by a source (the coach's day and order, the daylight of
-  an outdoor training, the time the user gives it) replace only that source's conditions of
-  the activity;
+- conditions written for an activity by a source (the coach's day and order, the time the
+  user gives it) replace only that source's conditions of the activity;
 - an element of a service of the API (``source`` + ``source_ref``, e.g. the coach's sessions
   sent by coachbox) is written by ``upsert_from_source`` only: created, updated in place,
   never overwritten once the user protected it (a proposal when its source changed it); the
@@ -39,17 +38,16 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from tempo.const import CALENDAR_FUTURE, DAYLIGHT_WEIGHT, PREFERRED_WEIGHT
+from tempo.const import CALENDAR_FUTURE, PREFERRED_WEIGHT
 from tempo.db.models import (
     ActivityRow,
     ConditionRow,
-    PlaceRow,
     PlanItemRow,
     RecurrenceSeriesRow,
     WorkLogRow,
     column_length,
 )
-from tempo.db.store import base_locations, notify, place_directory, propose
+from tempo.db.store import notify, propose
 from tempo.domain.models import Range
 from tempo.timeutil import local_midnight, utc
 
@@ -186,8 +184,6 @@ TEMPLATE_FIELDS = frozenset(
 )
 
 
-DAYLIGHT_FIELDS = frozenset({"kind", "scheduling", "window_minutes", "place_id", "indoor"})
-"""The template fields a daylight condition depends on (``daylight``)."""
 PERIODS = {
     "day": relativedelta(days=1),
     "week": relativedelta(weeks=1),
@@ -338,7 +334,6 @@ def expand_series(
         )
         _apply_template(row, series.template, occurrence.start)
         session.add(row)
-        daylight(session, row, ZoneInfo(series.timezone))
         _series_time(session, row, series)
         created += 1
     session.flush()
@@ -425,7 +420,6 @@ def end_series_before(
     series.rrule = ";".join(parts)
     for row in _future_rows(session, series, from_key):
         close(session, row, "cancelled")
-        daylight(session, row, tz)
     if cut <= now:
         series.ended_at = now
 
@@ -434,7 +428,6 @@ def cancel_series(session: Session, series: RecurrenceSeriesRow, now: datetime) 
     rows = [r for r in _future_rows(session, series, None) if r.earliest_start_at >= now]
     for row in rows:
         close(session, row, "cancelled")
-        daylight(session, row, ZoneInfo(series.timezone))
     series.ended_at = now
     return len(rows)
 
@@ -454,8 +447,6 @@ def update_series(
             continue
         _apply_template(row, series.template, row.earliest_start_at)
         _series_time(session, row, series)
-        if DAYLIGHT_FIELDS & set(changes):
-            daylight(session, row, ZoneInfo(series.timezone))
         updated += 1
     session.flush()
     return updated
@@ -471,7 +462,7 @@ def set_conditions(
     wanted: bool,
     conditions: Sequence[tuple[int | None, list[Range]]],
 ) -> None:
-    """Replace the wanted (or avoided) conditions of ``source`` (the coach, the daylight:
+    """Replace the wanted (or avoided) conditions of ``source`` (the coach, a time given:
     never a condition of the journeys) on this activity by ``conditions`` (weight, None:
     strict; ranges); the other conditions stay."""
     session.execute(
@@ -491,39 +482,6 @@ def set_conditions(
         )
         for weight, ranges in conditions
     )
-
-
-def daylight(session: Session, row: ActivityRow, tz: ZoneInfo) -> None:
-    """The daylight conditions of an activity (ARCHITECTURE.md §8): for an active flexible
-    outdoor training, one wanted condition per local day of its window, sunrise to sunset at
-    its place (else the base location of that day), weight ``DAYLIGHT_WEIGHT``; none
-    otherwise. Called when such a training is created or its window, place, indoor, kind,
-    scheduling or status changes, never at each calculation: a daylight condition changed by
-    hand holds until then. Only its daylight conditions are replaced."""
-    from astral import Observer
-    from astral.sun import sun
-
-    session.flush()  # a new row gets its id and defaults (status)
-    conditions: list[tuple[int | None, list[Range]]] = []
-    outdoor = row.kind == "training" and row.scheduling == "flexible" and not row.indoor
-    if outdoor and row.status == "active" and row.latest_end_at is not None:
-        place = None if row.place_id is None else session.get(PlaceRow, row.place_id)
-        bases = [] if place is not None else base_locations(session, place_directory(session))
-        day = row.earliest_start_at.astimezone(tz).date()
-        while utc(local_midnight(day, tz)) < utc(row.latest_end_at):
-            base = next((b.place for b in bases if b.covers(day)), None)
-            if (where := place or base) is not None:
-                spot = where.coordinates
-                times = sun(Observer(spot.lat, spot.lon), date=day, tzinfo=tz)
-                light = Range(
-                    from_=day.isoformat(),
-                    to=day.isoformat(),
-                    start=times["sunrise"].strftime("%H:%M"),
-                    end=times["sunset"].strftime("%H:%M"),
-                )
-                conditions.append((DAYLIGHT_WEIGHT, [light]))
-            day += timedelta(days=1)
-    set_conditions(session, row.id, "daylight", True, conditions)
 
 
 def given_time(
@@ -672,5 +630,4 @@ def upsert_from_source(
     set_conditions(session, row.id, "coach", True, suggested(day, at, row.duration_minutes))
     order = [(None, [Range(after=str(before)) for before in after])] if after else []
     set_conditions(session, row.id, "coach", False, order)
-    daylight(session, row, tz)
     return row, outcome

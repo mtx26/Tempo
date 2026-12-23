@@ -119,8 +119,8 @@ PREFERRED_WEIGHT = 15_000
 """Default weight of a soft condition (``slot.weight``, modifiable per condition): a session
 it concerns pays it when outside the condition (wanted) or inside it (avoided)."""
 DAYLIGHT_WEIGHT = 30_000
-"""Weight of the daylight conditions of an outdoor training (sunrise to sunset, one per day of
-its window, ``domain.ops.daylight``)."""
+"""Weight of the daylight of an outdoor training (sunrise to sunset, each day of its window,
+``planning.service._daylight``)."""
 CONDITION_PER_MINUTE = 10
 """Added to the weight of a soft condition per minute away from its nearest range (wanted, also
 across days) or inside its ranges (avoided)."""
