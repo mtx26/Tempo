@@ -1397,13 +1397,14 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         action += f" : {_condition(result['condition'], session)}"
     per = f" {_PER[result['per']]}" if result.get("per") else ""
     # The work logged, not the whole of the activity (#67).
-    minutes = result["logged_minutes"] if name == "log_work" else entity.get("duration_minutes")
+    logged = result.get("logged_minutes")
+    minutes = entity.get("duration_minutes") if logged is None else logged
     if minutes is not None:
         action += f" ({minutes} min{per})"
     work = entity.get("kind") in WORK_CATEGORIES  # its window starts when it was created
     fixed = entity.get("scheduling") == "fixed"
     # Split in sessions, it has no time of its own: its first session is not one.
-    whole = entity.get("session_minutes") is None and name != "log_work"
+    whole = entity.get("session_minutes") is None and logged is None
     start = (entity.get("planned_start") if whole else None) or (
         entity.get("window_start") if fixed else None
     )

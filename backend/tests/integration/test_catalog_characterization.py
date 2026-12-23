@@ -304,7 +304,7 @@ def test_history_names_the_entity_each_applied_change_touched(session: Session) 
             ("test", "op:create_reminder", "reminder", reminder["reminder"]["id"]),
             ("test", "op:set_condition", "condition", condition),
             ("test", "op:upsert_place", "place", "gare"),
-            ("test", "op:cancel_event", "operation", "-"),
+            ("test", "op:cancel_event", "activity", activity),
             ("test", "op:delete_place", "deleted", "gare"),
             ("test", "op:delete_condition", "deleted", condition),
         ]
