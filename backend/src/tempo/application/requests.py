@@ -406,7 +406,7 @@ def decide(turn: Turn, arguments: dict[str, Any]) -> dict[str, Any]:
         outcome: dict[str, Any] = {"ok": False, "error": validation_detail(exc)}
         told = f"Impossible : {outcome['error'].rstrip('.')}."
     else:
-        status, told = decide_request(turn.ctx, row, body, replan=not turn.deferred)
+        status, told = decide_request(turn.ctx, row, body)
         turn.revision = None  # the changes that follow start from the decision
         if status in {"completed", "rejected"} and row.kind != CONVERSATION_DRAFT_KIND:
             turn.ctx.changed.append("decide_proposal")
@@ -634,7 +634,7 @@ def confirm(ctx: OpContext, body: DecideIn) -> tuple[Decided, str]:
     return decide_request(ctx, row, body)
 
 
-def replay(ctx: OpContext, details: dict[str, Any], *, replan: bool = True) -> str:
+def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     """Apply a confirmed request: its steps run again, in order, with the identifiers their
     preview created and, with a re-plan, at the time its plan was computed (the same
     occurrences of a series or of a goal: ``planned_at``), then the plan of its preview is
@@ -642,9 +642,9 @@ def replay(ctx: OpContext, details: dict[str, Any], *, replan: bool = True) -> s
     activities it keeps must then be as it showed them, a real-time re-plan that moved one
     meanwhile included (§2, user's decision of 21/12). Returns
     what it did in words (``_told``): its changes and the new problems of its re-plan, the
-    plan's diff only for a reorganisation (the re-plan is then what was asked). Without
-    ``replan`` (a simulated call, ``Turn.deferred``) or a re-plan of its own (``_replan``), only
-    its changes.
+    plan's diff only for a reorganisation (the re-plan is then what was asked). Without a
+    re-plan of its own (``_replan``), only its changes. A simulated call (``Turn.deferred``)
+    publishes the plan as well, nothing being computed: a read of the same turn shows it (#70).
 
     Real time followed meanwhile (``store.real_time_since``) never made the preview obsolete:
     its journeys are not part of the agreement. Those the plan publishes are the preview's, so
@@ -654,7 +654,7 @@ def replay(ctx: OpContext, details: dict[str, Any], *, replan: bool = True) -> s
     kept = details["kept_activities"]
     execution = replace(ctx, changed=[])
     plan = _replan(_asked(details), details["plan_changes"])
-    published = replan and plan is not None  # else the plan stays as it is
+    published = plan is not None  # else the plan stays as it is
     # Read before the steps ask for a re-plan of their own.
     followed = (
         real_time_since(ctx.session, _planned_at(details), details.get("answers"))
@@ -762,9 +762,7 @@ def _out_of_date(ctx: OpContext, details: dict[str, Any]) -> bool:
     return begun_or_over is not None
 
 
-def decide_request(
-    ctx: OpContext, row: ProposalRow, body: DecideIn, *, replan: bool = True
-) -> tuple[Decided, str]:
+def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[Decided, str]:
     """Apply the user's decision with ``proposals.decide`` under the planner lock (§9): owner,
     thread, expiry and revision checked again, a compound change replayed, everything or
     nothing. Returns the outcome (``completed``, ``rejected``, ``obsolete`` or
@@ -785,7 +783,7 @@ def decide_request(
                 user_id=ctx.user_id,
                 conversation_id=ctx.conversation_id,
                 apply_plan_changes=(
-                    (lambda details: done.append(replay(ctx, details, replan=replan)))
+                    (lambda details: done.append(replay(ctx, details)))
                     if row.kind == "plan_changes"
                     else None
                 ),

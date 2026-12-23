@@ -353,3 +353,26 @@ def test_a_call_without_its_turn_is_refused(server: str) -> None:
                 assert refused.is_error, meta
 
     asyncio.run(scenario())
+
+
+def test_a_read_after_the_decision_shows_the_plan_of_the_preview(server: str) -> None:
+    """Issue #70: in the turn that agrees to a preview, a read made after the decision shows
+    the sessions of that preview, as the reads of the following turns do."""
+    deadline = (datetime.now(UTC) + timedelta(days=5)).date().isoformat()
+    study = {"kind": "study", "title": "Maths", "duration_minutes": 180, "deadline": deadline}
+
+    async def scenario() -> None:
+        async with connect(server) as client:
+            lia = Lia(client)
+            await lia.start("Ajoute 3 h de maths")
+            assert (await lia.call("create_event", study))["ok"]
+            preview = await lia.end("Je prépare ça.")
+            await lia.start("oui")
+            decide = {"proposal_id": preview["proposal_id"], "approve": True}
+            assert (await lia.call("decide_proposal", decide))["ok"]
+            days = {"start": datetime.now(UTC).isoformat(), "end": f"{deadline}T23:00:00Z"}
+            read = await lia.call("get_schedule", days, answer=2)
+            assert read["ok"] and "Maths" in str(read), read
+            await lia.end("C'est fait.")
+
+    asyncio.run(scenario())
