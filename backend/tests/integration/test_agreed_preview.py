@@ -86,11 +86,12 @@ def agree(session: Session, proposal: uuid.UUID, now: datetime = NOW) -> tuple[s
 
 
 def nothing_begins(session: Session, asked: datetime, end: datetime, agreed: datetime) -> None:
-    """Nothing is placed from ``end`` (the end of the session under way) to the agreement: a
+    """No session is placed from ``end`` (the end of the session under way) to the agreement: a
     strict condition of everything flexible, set at ``asked``. The solver returns any of several
     plans of equal cost (issue #40): in some, a session of another activity begins right at that
     end, which makes the preview obsolete for itself (a session it places has begun), as its
-    rule wants, and hides what the test is about."""
+    rule wants, and hides what the test is about. Sessions only: a condition never holds a
+    journey nor a fixed event, and the plan already published is not computed again."""
     gap = {
         "from": f"{agreed.astimezone(TZ):%Y-%m-%d}",
         "to": f"{agreed.astimezone(TZ):%Y-%m-%d}",
@@ -732,7 +733,7 @@ def test_a_session_reported_missed_before_the_preview_never_makes_it_obsolete(
     assert first.state == "missed"
     asked = first.end_at - timedelta(minutes=10)
     agreed = first.end_at + timedelta(minutes=2)
-    later = {**CLUB, "start": "2026-12-10T16:00"}
+    later = {**CLUB, "start": "2026-12-10T16:00"}  # no journey of its plan leaves before agreed
     nothing_begins(session, asked, first.end_at, agreed)
     proposal, _, _ = preview(session, [{"name": "create_event", "arguments": later}], asked)
     row = session.get_one(ProposalRow, proposal)

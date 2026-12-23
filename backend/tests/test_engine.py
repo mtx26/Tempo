@@ -146,10 +146,11 @@ STUDY_WINDOWS = (Interval(at(7, 0), at(10, 23, 59)),)
 def data(**overrides: Any) -> PlanningInput:
     """The input of a week: the study (``demands``) in ``availability`` (8:00-20:00 by
     default), the other activities, the sessions kept (``fixed_blocks``). The solver has the
-    product's own budget (``PlanningInput.solver_seconds``): it counts real time from the start
-    of ``plan``, the building of the model included, so a short one runs out on a loaded machine
-    before the search begins (NO_SOLUTION, issue #40); the solver stops as soon as it is
-    optimal, so a wide one costs nothing."""
+    product's own budget (``PlanningInput.solver_seconds``), here and in ``test_planner`` and
+    ``test_planner_characterization``, which use this helper: it counts real time from the
+    start of ``plan``, the building of the model included, so a short one can run out on a
+    loaded machine with no plan found (NO_SOLUTION, issue #40). A wide one costs nothing as
+    long as the solver proves its optimum, which every test here does in under a second."""
     availability = tuple(
         overrides.pop("availability", [Interval(at(d, 8), at(d, 20)) for d in range(7, 11)])
     )
