@@ -1636,8 +1636,10 @@ class _Builder:
     ) -> dict[tuple[str, int], list[Span]]:
         """The published sessions the families keep as they are, in time order (by demand and
         day: start, length): on the grid, of an allowed length, inside the free time of their
-        demand (its window) and their day, overlapping no session kept before nor its break,
-        while the work and the sessions of the family last. ``remaining`` and ``placed`` follow."""
+        demand (its window) and their day, overlapping no session kept before (its break is a
+        preference: a published plan may have none, and is kept whole, #65), while the work and
+        the sessions of the family last. ``remaining`` and ``placed`` (each with its break, for
+        the new sessions) follow."""
         g, prefs = self.prefs.granularity_minutes, self.prefs
         kept: dict[tuple[str, int], list[Span]] = {}
         published = sorted(
@@ -1656,7 +1658,7 @@ class _Builder:
                 or remaining[demand.id] < length
                 or end > self.days[day][1]
                 or not any(s <= start and end <= e for s, e in free[demand.id])
-                or any(start < e and s < end for s, e in placed)
+                or any(start < e - prefs.break_minutes and s < end for s, e in placed)
             ):
                 continue
             hints.append((start, length))

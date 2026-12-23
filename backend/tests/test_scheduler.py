@@ -717,3 +717,27 @@ def test_the_greedy_places_study_under_two_disjoint_wanted_conditions() -> None:
     proto = builder.model.proto.solution_hint
     hinted = dict(zip(proto.vars, proto.values, strict=True))
     assert sum(hinted.get(b.present.index, 0) for b in builder.blocks) == 2  # 2 x 90 min
+
+
+def test_the_start_keeps_published_sessions_that_follow_each_other_without_a_break() -> None:
+    """Issue #65: the break between two sessions is a preference, so a published plan may have
+    none; the solver still starts from every published session (a plan computed again without
+    any change is found again, even when the time runs out)."""
+    published = [
+        Session("s", "maths", at(8, 8), at(8, 9, 30)),
+        Session("s", "maths", at(8, 9, 30), at(8, 11)),  # right after the first one
+        Session("s", "maths", at(8, 13), at(8, 14, 30)),
+    ]
+    p = problem(demands=[study("s", "maths", 270, at(11, 23))], previous_blocks=published)
+    builder = _Builder(p)
+    builder.build()
+    builder.warm_start()
+    proto = builder.model.proto.solution_hint
+    hinted = dict(zip(proto.vars, proto.values, strict=True))
+    g = p.preferences.granularity_minutes
+    starts = sorted(
+        builder.clock.to_datetime(hinted[b.slot.index] * g)
+        for b in builder.blocks
+        if hinted.get(b.present.index)
+    )
+    assert starts == [s.start for s in published]
