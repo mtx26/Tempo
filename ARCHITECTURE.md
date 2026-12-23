@@ -8071,11 +8071,15 @@ Constat de la revue du 21/12 : la portée « série » contournait deux règles 
   que le worker crée plus tard. Avant, la série était recréée avec des périodes décalées à
   cette heure, sans rien tenir.
 - La période en cours n'est pas tenue : seules les suivantes le sont. Avec « celle-ci et les
-  suivantes » depuis la période en cours, elle n'est jamais annulée ni reconstruite (son
-  travail enregistré lui reste attaché) : elle prend elle-même les autres changements de la
-  demande (titre, durée, lieu), comme une occurrence changée seule, et la nouvelle série
-  commence à la période suivante ; sans période à venir, la demande ne change qu'elle
-  (décision de l'utilisateur du 23/12).
+  suivantes » depuis la période en cours, elle reste telle quelle (jamais annulée, son travail
+  enregistré lui reste attaché) et la nouvelle série commence à la période suivante ; sans
+  aucune période à venir dans sa série, la demande est refusée.
+- Non livré : l'utilisateur a décidé le 23/12 que « celle-ci et les suivantes » change aussi
+  la période en cours (titre, durée, lieu). Un premier code l'appliquait ; la relecture y a
+  trouvé deux régressions, qui tiennent au modèle des séries : une série coupée n'est pas
+  reliée à celle qui lui succède, donc une deuxième demande depuis la période en cours ne
+  voit plus les périodes à venir, et un début de fenêtre donné annulait la période en cours.
+  La décision est reportée à la refonte des séries.
 - Une seule garantie, jugée sur le modèle de la série (`catalog._goal_held`) : l'heure tenue
   finit dans chaque période, la plus courte comprise (`ops.SHORTEST_PERIOD`). Elle est donc
   refusée après minuit pour un objectif par jour, après la fin de la semaine pour un objectif
@@ -8108,11 +8112,8 @@ améliorations) : 360 règles relevées, les propositions importantes contredite
 - Déclarer plus de minutes que la séance n'en prévoyait enregistre ce que l'utilisateur dit
   (« 2 h 30 sur la séance de 2 h ») : la séance est faite et le travail compte en entier
   (avant : refusé).
-- Une seule fonction dit ce qu'est une occurrence changée seule (`catalog._changed_alone`),
-  pour une activité comme pour la période en cours d'un objectif changée avec les suivantes :
-  une échéance repoussée y est nommée de la même façon, pour l'accord de l'utilisateur.
 - Tests : `test_decisions.py` (restauration), `test_domain_rules.py`
-  (`test_more_work_than_the_session_planned_is_recorded_as_said`), `test_operations.py`.
+  (`test_more_work_than_the_session_planned_is_recorded_as_said`).
 
 ### À trancher par l'utilisateur (0.23.0)
 

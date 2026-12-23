@@ -719,14 +719,11 @@ def test_a_time_given_from_one_period_of_a_goal_on(session: Session) -> None:
         activity_id=str(under_way.id),
         scope="following",
         start="2026-12-15T18:00",
-        title="Algèbre",
     )
     session.refresh(under_way)
     assert under_way.status == "active" and time_of(session, str(under_way.id)) == []
-    assert under_way.title == "Algèbre"  # « this one » takes the change too, its time aside
     weeks = goal_weeks(session, uuid.UUID(told["series_id"]))
     assert [w.earliest_start_at for w in weeks[:2]] == [at(14, 0), at(21, 0)]
-    assert {w.title for w in weeks} == {"Algèbre"}
     assert time_of(session, str(weeks[0].id)) == [
         [{"from": "2026-12-15T18:00", "to": "2026-12-15T19:00"}]
     ]
@@ -745,21 +742,17 @@ def test_a_time_given_from_one_period_of_a_goal_on(session: Session) -> None:
     assert time_of(session, str(moved[0].id)) == [
         [{"from": "2026-12-23T10:00", "to": "2026-12-23T11:00"}]
     ]
-    # A deadline pushed back on the week under way is named, as for an occurrence changed alone:
-    # the user agrees to it in the preview (the one protection of a deadline, both paths).
-    pushed = ok(
+    # Its first series now ends with the week under way: with no week to come, nothing is
+    # split from it and it is never lost.
+    assert "sans période à venir" in err(
         session,
         "update_event",
         activity_id=str(under_way.id),
         scope="following",
-        window_end="2026-12-16T12:00",
+        start="2026-12-15T18:00",
     )
-    assert datetime.fromisoformat(pushed["deadline_exceeded"]) == at(14, 0)
-    # Its first series now ends with the week under way: « this one and the following » is
-    # then this one alone, changed and never lost.
-    ok(session, "update_event", activity_id=str(under_way.id), scope="following", title="Analyse")
     session.refresh(under_way)
-    assert (under_way.status, under_way.title) == ("active", "Analyse")
+    assert under_way.status == "active"
 
 
 @pytest.mark.parametrize(
