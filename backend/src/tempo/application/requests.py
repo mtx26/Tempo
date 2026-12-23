@@ -1403,8 +1403,8 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         action += f" « {entity['message']} »"
         if at := entity.get("at"):
             action += f" le {datetime.fromisoformat(at).astimezone(tz):%d/%m à %H:%M}"
-    if name == "report_activity" or "cancelled_sessions" in result:  # reported, or work done
-        action += f" : {_REPORTED.get(entity.get('status'), 'séance déclarée')}"
+    if reported := result.get("outcome") or ("cancelled_sessions" in result and "done"):
+        action += f" : {_REPORTED[reported]}"  # reported so, or work said done
     per = f" {_PER[result['per']]}" if result.get("per") else ""
     # The work logged, not the whole of the activity (#67).
     logged = result.get("logged_minutes")

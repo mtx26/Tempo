@@ -886,6 +886,8 @@ def test_a_preview_says_what_changes_in_the_words_of_the_request(session: Sessio
     assert "Annulation de « Footing » (45 min) le 09/12 à 17:00." in flexible
     note = told("create_reminder", message="Carte d'étudiant", at="2026-12-08T07:00:00+01:00")
     assert "Ajout du rappel « Carte d'étudiant » le 08/12 à 07:00." in note
+    missed = told("report_activity", activity_id=footing, outcome="done", actual_minutes=45)
+    assert "Compte rendu de « Footing » : terminée (45 min)" in missed
     done = told("update_event", activity_id=study["activity"]["id"], completed=True)
     assert "Modification de l'activité « Chimie » : terminée (600 min)" in done
     goal = told("create_event", kind="study", title="Anglais", duration_minutes=120, per="week")

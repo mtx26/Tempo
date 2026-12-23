@@ -2021,7 +2021,7 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
                 complete_block(ctx.session, current, ctx.now, body.actual_minutes)
             except DomainError as exc:
                 raise OpError(str(exc)) from exc
-        return {"activity": activity_out(row)}
+        return {"activity": activity_out(row), "outcome": body.outcome}
     reported = row.status in REPORTED  # reported again: the last report counts (22/12)
     if not reported and (row.start_at is None or row.start_at > ctx.now):
         # Done before its time is done (decision of 23/12) and the session planned for it is
@@ -2033,7 +2033,7 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     for item in row.sessions:
         if item in started or item.state in REPORTED:
             item.state = body.outcome
-    return {"activity": activity_out(row)}
+    return {"activity": activity_out(row), "outcome": body.outcome}
 
 
 # --- work ---
