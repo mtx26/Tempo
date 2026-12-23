@@ -81,6 +81,7 @@ from tempo.db.store import (
     pending_proposals,
     phone_position,
     place_directory,
+    replan_request,
     request_replan,
     residence_alternation,
     set_base_locations,
@@ -351,12 +352,23 @@ def _range(ctx: OpContext, body: RangeIn) -> tuple[datetime, datetime]:
     return start, end
 
 
+PENDING = (
+    "replan_pending: a change made since this plan (by a service or in this turn) waits for "
+    "its re-plan, published within a minute; say the plan does not count it yet."
+)
+
+
+def _pending(ctx: OpContext) -> dict[str, Any]:
+    """What a read of the plan adds while a re-plan is asked and not yet published (#68)."""
+    return {"replan_pending": True} if replan_request(ctx.session) is not None else {}
+
+
 @operation(
     "get_schedule",
     "Published plan over a range: university classes (fixed), fixed activities, the sessions "
     "of every activity (study, task, training, outing; block_id: the session) and journeys, "
     "sorted by start. An item reached "
-    "without journey says why (no_journey): explain that cause before any correction.",
+    "without journey says why (no_journey): explain that cause before any correction. " + PENDING,
     RangeIn,
     mutates=False,
 )
@@ -369,14 +381,14 @@ def get_schedule(ctx: OpContext, body: RangeIn) -> dict[str, Any]:
             item["travel_details"] = describe_travel(item, ctx.tz)
         elif item["type"] != "study" and (why := no_journey(item, reasons)):
             item["no_journey"] = why
-    return {"items": items}
+    return {"items": items} | _pending(ctx)
 
 
 @operation(
     "free_time",
     "Free time over a range: the gaps of the published plan (classes attended, fixed "
     "activities, placed sessions and journeys are busy; the night is free; an informative "
-    "all-day event blocks nothing). For « combien j'ai de temps libre ».",
+    "all-day event blocks nothing). For « combien j'ai de temps libre ». " + PENDING,
     RangeIn,
     mutates=False,
 )
@@ -400,7 +412,7 @@ def free_time(ctx: OpContext, body: RangeIn) -> dict[str, Any]:
             }
             for i in free
         ],
-    }
+    } | _pending(ctx)
 
 
 @operation(
@@ -769,7 +781,8 @@ def list_reminders(ctx: OpContext, _: NoInput) -> dict[str, Any]:
     "explain_plan",
     "Why the plan is what it is: solver status, completeness, unplanned and late work, missed "
     "deadlines with their capacity, conflicts, unplaced activities, travel issues, what changed "
-    "in the last re-plan, and the last rejected attempt. Use it to explain, never invent.",
+    "in the last re-plan, and the last rejected attempt. Use it to explain, never invent. "
+    + PENDING,
     NoInput,
     mutates=False,
 )
@@ -810,7 +823,7 @@ def explain_plan(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         "last_rejected_attempt": None
         if rejected is None or (version is not None and rejected.created_at < version.created_at)
         else {"solver_status": rejected.solver_status, **described(rejected.summary)},
-    }
+    } | _pending(ctx)
 
 
 @operation(

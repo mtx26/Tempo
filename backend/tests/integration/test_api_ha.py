@@ -257,3 +257,20 @@ def test_older_position_does_not_overwrite_newer(api: TestClient, engine: Engine
 )
 def test_invalid_positions_are_rejected(api: TestClient, patch: dict[str, object]) -> None:
     assert api.post("/v1/location", json={**POSITION, **patch}, headers=AUTH).status_code == 422
+
+
+def test_a_read_says_that_a_replan_is_awaited_after_a_service_change(api: TestClient) -> None:
+    """Issue #68: a service's change is planned by the worker; until then a read of the plan
+    says that it does not count that change yet."""
+    days = {"start": "2026-12-01T00:00:00Z", "end": "2026-12-08T00:00:00Z"}
+
+    def reads() -> list[dict[str, object]]:
+        return [
+            api.post(f"/v1/operations/{name}", json=body, headers=AUTH).json()["result"]
+            for name, body in (("get_schedule", days), ("free_time", days), ("explain_plan", {}))
+        ]
+
+    assert not any("replan_pending" in read for read in reads())
+    body = {"kind": "task", "title": "Rapport", "duration_minutes": 60, "deadline": "2030-01-01"}
+    assert api.post("/v1/operations/create_event", json=body, headers=AUTH).json()["ok"]
+    assert all(read.get("replan_pending") is True for read in reads())
