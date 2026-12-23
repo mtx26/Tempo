@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from tempo.assistant.catalog import tool_definitions
 from tempo.db.models import (
     ActivityRow,
     BaseLocationRow,
@@ -436,3 +437,32 @@ def test_an_order_after_a_deleted_activity_is_ignored(session: Session) -> None:
     version = plan(session)
     assert version.state == "active", version.summary["violations"]
     assert start_of(session, kept) is not None
+
+
+def test_revision_given_the_start_of_its_exam_ends_before_it(session: Session) -> None:
+    """User's decision of 23/12 (#69): revision for an examination ends when it starts. The
+    model is told to give that start as the end of the work's window (``window_end``), and no
+    session is planned after it."""
+    seed(session)
+    exam = at(9, 14)
+    field = tool_definitions()
+    described = next(t for t in field if t["name"] == "create_event")["input_schema"]
+    assert (
+        "ends when that examination starts" in described["properties"]["window_end"]["description"]
+    )
+    revision = ok(
+        session,
+        "create_event",
+        kind="study",
+        title="Chimie",
+        duration_minutes=300,
+        window_end=exam.isoformat(),
+    )["activity"]["id"]
+    plan(session)
+    ends = [
+        item.end_at
+        for item in session.scalars(
+            select(PlanItemRow).where(PlanItemRow.activity_id == uuid.UUID(revision))
+        )
+    ]
+    assert ends and max(ends) <= exam

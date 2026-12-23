@@ -428,6 +428,11 @@ def get_summary(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 
 KINDS = Literal["study", "task", "personal", "training", "race"]
+WORK_UNTIL = (
+    "End of its window. Study and tasks: a deadline with its time, instead of deadline. Revision "
+    "for an examination of the schedule ends when that examination starts (user's decision of "
+    "23/12, #69): give its start here, unless the user gives another deadline."
+)
 
 
 class ActivitiesIn(Strict):
@@ -968,7 +973,7 @@ class EventIn(Strict):
     window_start: datetime | None = Field(
         default=None, description="Study and tasks: not before (default: now)"
     )
-    window_end: datetime | None = None
+    window_end: datetime | None = Field(default=None, description=WORK_UNTIL)
     deadline: date | None = Field(
         default=None,
         description="Study and tasks: last day of the work, included (no work is planned after "
@@ -1414,7 +1419,7 @@ class EventUpdateIn(Strict):
         "to one that waited for it, it is planned)",
     )
     window_start: datetime | None = None
-    window_end: datetime | None = None
+    window_end: datetime | None = Field(default=None, description=WORK_UNTIL)
     deadline: date | None = Field(
         default=None, description="Study and tasks: new last day of the work (included)"
     )

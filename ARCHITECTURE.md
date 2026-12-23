@@ -108,7 +108,10 @@ Restent à faire, par les étapes du §13 :
   ou en séances) ; les compétitions et les rendez-vous fixes ne bougent jamais.
 - Une seule sorte d'échéance : rien n'est planifié après une échéance sans l'accord de
   l'utilisateur (le réalisable est planifié ; Lia propose une nouvelle échéance, la simule et ne
-  l'applique qu'avec son accord).
+  l'applique qu'avec son accord). Une révision pour un examen du planning finit au début de
+  cet examen : Lia le donne comme fin de la fenêtre du travail (`window_end`), sauf autre
+  échéance dite par l'utilisateur ; Tempo ne relie pas l'étude à l'examen (décision de
+  l'utilisateur du 23/12, issue #69).
 - Une seule présence : l'utilisateur est à sa résidence (lieux de base, lieux prévus) sauf
   pendant ses sorties ; il étudie là où il est. La position réelle vient uniquement du
   `device_tracker` du téléphone ; fraîche et précise, elle prime sur la présence prévue pour un
