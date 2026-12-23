@@ -8437,3 +8437,95 @@ l'ont rejetée ou corrigée : jeton administrateur dans le conteneur `api`, expo
 - Un événement journée entière d'un agenda est affiché, jamais du temps occupé.
 - Restent pour la version suivante : le retrait de l'import iCal du worker, de `/v1/ics` et de
   la sortie Internet du worker (étape 4).
+
+### Refonte par les règles générales (décision du 23/12/2026)
+
+**Contexte.** L'utilisateur a fait relire chaque règle du projet le 23/12 (360 règles ; les
+propositions importantes contredites puis vérifiées). Trois causes reviennent : la même règle
+écrite dans plusieurs chemins (création, modification, occurrence, série ; backend et
+intégration ; worker et planificateur), des demandes acceptées qui ne font rien, des restes de
+fonctions retirées. Devant une liste de correctifs (issues #58 à #62), il a demandé « une refonte
+profonde », des règles générales énoncées et analysées, et rappelé son principe : être le plus
+général possible, couvrir les cas particuliers par un mécanisme général, sans règle trop précise.
+
+**Options examinées.**
+- Statu quo et correctifs chemin par chemin : les défauts du type de l'issue #41 reviennent.
+- Une description normalisée d'activité, un contrôle et des tables (architecte) : écartée par la
+  contre-analyse comme un rangement du chemin d'écriture, qui garde les règles particulières,
+  ne touche ni au départ ni à la planification et unifie vers le refus.
+- État dérivé plutôt que stocké (séries en couches, trajet suivi comme entité) : gain proche,
+  trois migrations de données et le contrat Home Assistant changés ensemble ; gardée comme
+  réserve d'idées, pas comme plan.
+- **Retenue : une refonte par les règles.** La charte ci-dessous devient la référence ; chaque
+  domaine est réécrit pour en découler, et ce qui la contredit est retiré.
+
+**Charte : les règles générales de Tempo.**
+1. Ce que tu as fixé ne bouge pas : événements fixes, agendas importés, compétitions, ce qui a
+   commencé, une heure que tu as donnée.
+2. Tu n'es jamais à deux endroits ; chaque trajet nécessaire est planifié.
+3. Tes « jamais » sont des murs, tes « plutôt » des préférences ; un entraînement par jour.
+4. Rien après une échéance sans ton accord.
+5. Tout ce qui tient est placé. Quand tout ne tient pas, l'échéance la plus proche passe
+   d'abord ; ce qui ne tient pas est dit.
+6. Ensuite, dans cet ordre : tes souhaits ; ne pas bouger ce qui est publié ; la forme des
+   séances (longues, jamais minuscules si c'est évitable, une pause entre deux) ; des journées
+   équilibrées ; le moins de trajet ; au plus tôt.
+7. Quatorze jours sont détaillés ; le lointain avance à son rythme.
+8. Le plan est le meilleur trouvé dans le temps donné, le même pour la même demande ; il est
+   recalculé quand quelque chose change ; sinon l'ancien reste, et c'est dit.
+9. Ce que tu dis est fait ; ce que tu as touché reste comme tu l'as laissé ; une demande qui ne
+   peut rien faire le dit.
+10. Rien n'est supprimé, ignoré ni perdu en silence.
+11. Chaque changement est dit une fois, avec l'urgence qui convient.
+12. Tempo ne demande que ce qu'il ne peut pas savoir.
+13. Tout changement passe par la conversation : un aperçu, puis ton accord.
+14. Une source fait autorité sur ses seuls éléments et ne retire rien quand elle est en panne ;
+    Tempo n'appelle aucun modèle ; ta position ne vient que de ton téléphone et ne sort pas.
+15. La même règle vaut pour toutes les catégories et tous les chemins, sauf exception écrite ici.
+
+**Décisions de l'utilisateur du 23/12 sur ce que « optimisé » veut dire** (règles 5 et 6) :
+- semaine trop pleine : l'échéance la plus proche passe d'abord, quelle que soit la catégorie
+  (avant : le plus de minutes placées, sans regarder quoi) ;
+- avec de la marge : le travail est placé au plus tôt (avant : aucun ordre garanti) ;
+- une journée : à travail égal, des journées équilibrées plutôt qu'une pleine puis une vide, par
+  préférence et non par plafond (avant : rien ne mesurait la charge d'une journée) ;
+- les trajets : à choix égal, le créneau qui demande le moins de trajet (avant : un trajet ne
+  pesait pas dans le choix).
+L'ordre de ces trois préférences entre elles (journées équilibrées, puis trajets, puis au plus
+tôt) est proposé ici sans décision de l'utilisateur : à confirmer sur des plans mesurés.
+
+**Conséquences connues.**
+- « Au plus tôt » et « le moins de trajet » sont des coûts qui ne valent jamais zéro : l'arrêt du
+  solveur à sa borne (`_StopAtBound`) ne joue plus tel quel. La forme retenue (terme dans
+  l'objectif, seconde résolution, borne recalculée) se choisit par la mesure, avec le temps de
+  calcul.
+- « L'échéance la plus proche d'abord » demande un second étage au-dessus du poids unique d'une
+  minute non placée (décision du 03/12, remplacée pour ce cas).
+- « Le même plan pour la même demande » est la réponse attendue à l'issue #40 : « au plus tôt »
+  départage les plans de même coût ; le déterminisme de la recherche reste à mesurer.
+- La spécification est séparée de son journal (issue #11) : la charte ouvre le §2.
+
+**Ce qui est gardé.** Un seul modèle de planification, trajets compris ; la condition comme seul
+mécanisme des « jamais » et des « plutôt » ; l'aperçu publié tel quel ; OR-Tools, MOTIS,
+PostgreSQL, Home Assistant.
+
+**Étapes, chacune livrée et validée seule.**
+1. Mesurer l'issue #40 (banc, sans changement) : rien de ce qui se prouve par « plans
+   inchangés » ne commence avant.
+2. Séparer la spécification de son journal et écrire la charte au §2 (issue #11).
+3. Activités : un seul contrôle « avant, après » pour la création, la modification, une
+   occurrence et un modèle de série, et une table des champs partagée ; les défauts de l'issue
+   #58 passent par lui. Séries : une série coupée reste reliée à celle qui lui succède, ce qui
+   rend possible « celle-ci et les suivantes » depuis la période en cours (issue #41).
+4. Avis et rappels : un avis se ferme quand son sujet disparaît ; rien n'est perdu en silence
+   (issue #59).
+5. Planification : une formule de stabilité, les blocs bornés à l'horizon, tout manque dit, un
+   plan arrêté par le temps dit (issue #60) ; puis les quatre décisions ci-dessus, mesurées au
+   banc avant d'être livrées.
+6. Retrait du flux iCal hérité (issue #62).
+7. Départ : un trajet suivi a un seul état et une seule notification (issue #61), à juger sur
+   de vrais matins avant toute réécriture.
+
+Notes de conception hors dépôt : inventaires de l'audit, registre de ce qui doit être préservé
+(22 invariants, 66 décisions datées), règles générales de la planification, options et
+contre-analyse.
