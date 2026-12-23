@@ -591,6 +591,37 @@ def test_a_task_created_at_the_time_now_is_placed_now(session: Session) -> None:
     assert block.start_at == NOW
 
 
+def test_the_work_of_a_goal_stays_flexible_whatever_the_scope(session: Session) -> None:
+    """Issue #41: study and tasks are flexible. A recurring goal is refused « fixed » for its
+    whole series, or from one occurrence on, as it is for one occurrence: the same rule on both
+    paths, and nothing changes."""
+    seed(session)
+    goal = ok(
+        session,
+        "create_event",
+        title="Maths",
+        kind="study",
+        duration_minutes=60,
+        splittable=False,
+        per="week",
+    )
+    series = uuid.UUID(goal["series_id"])
+    first = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.series_id == series)
+        .order_by(ActivityRow.earliest_start_at)
+    ).first()
+    assert first is not None
+    for scope in ("occurrence", "following", "series"):
+        told = err(
+            session, "update_event", activity_id=str(first.id), scope=scope, scheduling="fixed"
+        )
+        assert "flexibles" in told, (scope, told)
+    session.expire_all()
+    rows = session.scalars(select(ActivityRow).where(ActivityRow.series_id == series)).all()
+    assert rows and {row.scheduling for row in rows} == {"flexible"}
+
+
 def test_a_time_given_to_an_occurrence_of_a_goal_fixes_that_occurrence_only(
     session: Session,
 ) -> None:

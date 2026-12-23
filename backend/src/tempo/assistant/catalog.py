@@ -1415,8 +1415,6 @@ def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     """Study or a task: its estimate, deadline, splitting, window start; a duration given to
     work kept without one makes it plannable."""
     changed: list[str] = []
-    if body.scheduling == "fixed":
-        raise OpError(FLEXIBLE_WORK)
     if body.clear_deadline:
         row.latest_end_at = None
         changed.append("deadline")
@@ -1631,6 +1629,8 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
             f"activité {_STATUS_WORDS[row.status]} : non modifiable "
             "(seule une activité annulée se restaure)"
         )
+    if body.scheduling == "fixed" and row.kind in WORK_CATEGORIES:
+        raise OpError(FLEXIBLE_WORK)  # whatever the scope: one activity, or its series (#41)
     if row.series_id is None or body.scope == "occurrence" or body.completed:
         # An occurrence changed alone keeps its changes (``user_modified``): never rebuilt.
         deadline = row.latest_end_at if row.kind in WORK_CATEGORIES else None
