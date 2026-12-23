@@ -1367,6 +1367,7 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         return {
             "series_id": str(series.id),
             "occurrences_created": len(rows),
+            "rrule": series.rrule,
             "first": activity_out(rows[0]) if rows else None,
         }
     row, written = _put(
@@ -1900,12 +1901,13 @@ def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
         raise OpError(f"activité déjà {_STATUS_WORDS[row.status]}")
     if row.series_id is None or body.scope == "occurrence":
         close(ctx.session, row, "cancelled")
-        return {"cancelled": 1, "title": row.title}
+        return {"cancelled": 1, "title": row.title, "activity": activity_out(row)}
     series = ctx.session.get(RecurrenceSeriesRow, row.series_id)
     if series is None:
         raise OpError("série introuvable")
     if body.scope == "series":
-        return {"cancelled": cancel_series(ctx.session, series, ctx.now)}
+        cancelled = cancel_series(ctx.session, series, ctx.now)
+        return {"cancelled": cancelled, "title": row.title, "scope": "series", "changed": []}
     before = sum(
         1
         for _ in ctx.session.scalars(
@@ -1923,7 +1925,12 @@ def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
             )
         )
     )
-    return {"cancelled": after - before}
+    return {
+        "cancelled": after - before,
+        "activity": activity_out(row),
+        "scope": "following",
+        "changed": [],
+    }
 
 
 class SourceElementIn(Strict):

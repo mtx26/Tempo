@@ -58,7 +58,7 @@ from tempo.const import (
     PLAN_PROPOSAL_VALIDITY,
     WORK_CATEGORIES,
 )
-from tempo.db.models import PlaceRow, PlanItemRow, ProposalRow
+from tempo.db.models import ActivityRow, PlaceRow, PlanItemRow, ProposalRow
 from tempo.db.store import (
     audit,
     get_setting,
@@ -1393,12 +1393,20 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     action = "restauration de l'activité" if result.get("restored") else CATALOG[name].label
     if label:
         action += f" « {label} »"
+    if "condition" in result:
+        action += f" : {_condition(result['condition'], session)}"
     per = f" {_PER[result['per']]}" if result.get("per") else ""
-    if (minutes := entity.get("duration_minutes")) is not None:
+    # The work logged, not the whole of the activity (#67).
+    minutes = result["logged_minutes"] if name == "log_work" else entity.get("duration_minutes")
+    if minutes is not None:
         action += f" ({minutes} min{per})"
     work = entity.get("kind") in WORK_CATEGORIES  # its window starts when it was created
     fixed = entity.get("scheduling") == "fixed"
-    start = entity.get("planned_start") or (entity.get("window_start") if fixed else None)
+    # Split in sessions, it has no time of its own: its first session is not one.
+    whole = entity.get("session_minutes") is None and name != "log_work"
+    start = (entity.get("planned_start") if whole else None) or (
+        entity.get("window_start") if fixed else None
+    )
     if not entity and result.get("start") and result.get("end"):
         begin, until = (datetime.fromisoformat(result[key]) for key in ("start", "end"))
         action += f" {span_words(begin, until, tz)}"
@@ -1421,6 +1429,8 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         action += (
             f", échéance dépassée (prévue {deadline_words(datetime.fromisoformat(exceeded), tz)})"
         )
+    if rule := result.get("rrule"):
+        action += f", {_recurrence(rule, tz)}"
     action += _occurrences(result)
     if "windows" in result:
         action += f" ({result['windows']} créneau(x))"
@@ -1431,6 +1441,67 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         action += f" : {_attendance(stated, tz)}"
     journeys = _journeys(name, entity, result.get("changed") or (), session)
     return [_sentence(action), *journeys]
+
+
+_DAYS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
+_EVERY = {"DAILY": "chaque jour", "WEEKLY": "chaque semaine", "MONTHLY": "chaque mois"}
+_SCOPE = {"study": "l'étude", "training": "les entraînements", "task": "les tâches"} | {
+    "personal": "les activités personnelles"
+}
+
+
+def _condition(condition: dict[str, Any], session: Session) -> str:
+    """A condition in the words of a preview: wanted or avoided, strict or not, what it is for
+    and when (#67)."""
+    kind = ("voulu" if condition["wanted"] else "évité") + (
+        " (strict)" if condition["strict"] else ""
+    )
+    if condition["trips"]:
+        scope = "les trajets"
+    elif condition["category"]:
+        scope = _SCOPE[condition["category"]]
+    else:
+        scope = "tout"
+    if condition["activity_id"]:
+        row = session.get(ActivityRow, uuid.UUID(condition["activity_id"]))
+        named = "" if row is None else f" « {row.title} »"
+        scope = f"les trajets de{named}" if condition["trips"] else named.strip() or scope
+    when = []
+    for item in condition["ranges"]:
+        parts = []
+        if after := item.get("after"):
+            before = session.get(ActivityRow, uuid.UUID(after))
+            parts.append(f"avant la fin de « {after if before is None else before.title} »")
+        if item.get("days"):
+            parts.append("le " + ", ".join(_DAYS[day] for day in item["days"]))
+        if item.get("start") or item.get("end"):
+            parts.append(f"de {item.get('start') or '00:00'} à {item.get('end') or '24:00'}")
+        if item.get("from") or item.get("to"):
+            parts.append(
+                " ".join(f"{word} {_dated(item[key])}" for key, word in _DATED if item.get(key))
+            )
+        when.append(" ".join(parts))
+    return f"{kind} pour {scope}" + (f", {' ou '.join(filter(None, when))}" if any(when) else "")
+
+
+_DATED = (("from", "du"), ("to", "au"))
+
+
+def _dated(value: str) -> str:
+    """A bound of a dated range (a local day, or a local day and time) as the user reads it."""
+    day, _, hour = value.partition("T")
+    return f"{day[8:10]}/{day[5:7]}" + (f" à {hour[:5]}" if hour else "")
+
+
+def _recurrence(rule: str, tz: ZoneInfo) -> str:
+    """The rule of a series in the words of a preview: how often and until when (#67)."""
+    parts = dict(item.split("=", 1) for item in rule.split(";") if "=" in item)
+    words = _EVERY.get(parts.get("FREQ", ""), "en série")
+    if until := parts.get("UNTIL"):
+        words += f" jusqu'au {until[6:8]}/{until[4:6]}"
+    elif count := parts.get("COUNT"):
+        words += f", {count} fois"
+    return words
 
 
 def _attendance(stated: str | dict[str, Any], tz: ZoneInfo) -> str:

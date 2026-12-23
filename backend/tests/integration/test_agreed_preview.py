@@ -14,7 +14,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from tempo.application.requests import DecideIn, ProposeIn, confirm, prepare
+from tempo.application.requests import Change, DecideIn, ProposeIn, confirm, prepare
 from tempo.assistant.catalog import OpContext, kept_activities, run_operation
 from tempo.db.models import (
     ActivityRow,
@@ -819,3 +819,55 @@ def test_a_plan_published_before_this_version_still_takes_real_time_plans_after_
     status, told = agree(session, proposal)
     assert status == "completed", told
     assert published(session) == previewed(session, proposal)
+
+
+def test_a_preview_says_what_changes_in_the_words_of_the_request(session: Session) -> None:
+    """Issue #67: a condition is told (what, for what, when), work split in sessions shows no
+    time of its own, the work logged is the minutes logged, a series says how often and until
+    when, a cancelled occurrence is named, and the periods of a goal are one line."""
+    seed(session)
+
+    def told(name: str, **arguments: Any) -> str:
+        reply = prepare(
+            context(session), ProposeIn(changes=[Change(name=name, arguments=arguments)])
+        )
+        assert reply.status == "pending_confirmation", reply.text
+        for row in session.scalars(select(ProposalRow).where(ProposalRow.status == "pending")):
+            row.status = "rejected"  # each request alone
+        session.flush()
+        return reply.text
+
+    sunday = told("set_condition", wanted=False, category="study", ranges=[{"days": [6]}])
+    assert "Condition : évité pour l'étude, le dimanche." in sunday
+    mornings = [{"start": "08:00", "end": "12:00", "from": "2026-12-10", "to": "2026-12-12"}]
+    dated = told("set_condition", wanted=True, strict=True, ranges=mornings)
+    assert "Condition : voulu (strict) pour tout, de 08:00 à 12:00 du 10/12 au 12/12." in dated
+    study = ok_op(session, "create_event", kind="study", title="Chimie", duration_minutes=600)
+    longer = told("update_event", activity_id=study["activity"]["id"], duration_minutes=700)
+    assert "Modification de l'activité « Chimie » (700 min)." in longer
+    logged = told("log_work", activity_id=study["activity"]["id"], minutes=60)
+    assert "Travail enregistré sur « Chimie » (60 min)." in logged
+    weekly = {"scheduling": "fixed", "start": "2026-12-08T18:00", "duration_minutes": 60}
+    series = told(
+        "create_event", kind="personal", title="Guitare", rrule="FREQ=WEEKLY;COUNT=4", **weekly
+    )
+    assert "« Guitare » (60 min) le 08/12 de 18:00 à 19:00, chaque semaine, 4 fois." in series
+    ok_op(session, "create_event", kind="personal", title="Guitare", rrule="FREQ=WEEKLY", **weekly)
+    third = session.scalars(
+        select(ActivityRow)
+        .where(ActivityRow.title == "Guitare")
+        .order_by(ActivityRow.earliest_start_at)
+    ).all()[2]
+    one = told("cancel_event", activity_id=str(third.id), scope="occurrence")
+    assert "Annulation de « Guitare » (60 min) le 22/12 de 18:00 à 19:00." in one
+    rest = told("cancel_event", activity_id=str(third.id), scope="following")
+    assert "le 22/12 de 18:00 à 19:00, celle-ci et les suivantes." in rest
+    goal = told("create_event", kind="study", title="Anglais", duration_minutes=120, per="week")
+    assert goal.count("« Anglais » :") == 1, goal
+
+
+def ok_op(session: Session, name: str, **arguments: Any) -> dict[str, Any]:
+    outcome = run_operation(context(session), name, arguments)
+    assert outcome["ok"], outcome
+    result: dict[str, Any] = outcome["result"]
+    return result

@@ -1,6 +1,7 @@
 """Read models for Home Assistant: the merged calendar and the sensor summary."""
 
 import uuid
+from collections import Counter
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -76,10 +77,9 @@ def describe_changes(
         for a, ms in by_activity.items()
     ]
     for key, label in (("added_sessions", "ajoutée(s)"), ("removed_sessions", "retirée(s)")):
-        counted: dict[str, int] = {}
-        for activity in diff.get(key, []):
-            counted[activity] = counted.get(activity, 0) + 1
-        changes += [f"« {titles.get(a, a)} » : {n} séance(s) {label}" for a, n in counted.items()]
+        # By title: the periods of a recurring goal are told in one line (#67).
+        counted = Counter(titles.get(a, a) for a in diff.get(key, []))
+        changes += [f"« {title} » : {n} séance(s) {label}" for title, n in counted.items()]
     if resized := diff.get("resized_sessions"):
         changes.append(f"{len(resized)} durée(s) de séance modifiée(s)")
     if diff.get("journeys_changed"):
