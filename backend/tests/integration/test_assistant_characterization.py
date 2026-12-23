@@ -602,7 +602,7 @@ def test_a_change_to_a_series_names_it_and_what_changes(session: Session) -> Non
 
     assert previewed("create_event", weekly) == (
         "Aperçu à confirmer. Ajout de l'activité « Solfège » (30 min) le 08/12 de 19:00 à 19:30, "
-        "chaque semaine, 4 fois"
+        "chaque mardi, 4 fois"
     )
     first = run_operation(ctx, "create_event", weekly)["result"]["first"]["id"]
     all_of_them = {"activity_id": first, "scope": "series"}
