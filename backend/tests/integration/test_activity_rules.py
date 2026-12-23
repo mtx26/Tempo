@@ -229,23 +229,32 @@ def test_a_series_says_what_it_cannot_take(session: Session) -> None:
 
 
 def test_what_was_done_is_told_after_the_fact(session: Session) -> None:
-    """« J'ai couru une heure hier » (user's decision of 23/12): an event added once over is
-    what the user says happened, kept as done; a service's past element stays refused (its
-    plan is not the user's word)."""
+    """« J'ai couru une heure hier » (user's decision of 23/12): an event added once over, with
+    its time, took place at that time and is kept as done, whatever its mode; without its
+    time, it is asked; a series or a service's element already past stay refused (not the
+    user's word)."""
     seed(session)
     run: dict[str, Any] = {
         "kind": "training",
         "title": "Footing",
-        "scheduling": "fixed",
         "start": "2026-12-06T18:00",
         "duration_minutes": 60,
     }
     told = ok(session, "create_event", **run)["activity"]
-    assert (told["status"], told["window_start"]) == ("done", "2026-12-06T18:00:00+01:00")
-    assert (
-        err(session, "create_event", **run, source="coach", external_id="s1")
-        == "l'événement est déjà passé"
+    assert (told["status"], told["scheduling"]) == ("done", "fixed")
+    assert (told["window_start"], told["window_end"]) == (
+        "2026-12-06T18:00:00+01:00",
+        "2026-12-06T19:00:00+01:00",
     )
+    day: dict[str, Any] = {"window_start": "2026-12-06T08:00", "window_end": "2026-12-06T20:00"}
+    assert (
+        err(session, "create_event", kind="training", title="Vélo", duration_minutes=60, **day)
+        == "l'événement est déjà passé : heure à laquelle il a eu lieu non précisée"
+    )
+    past = "l'événement est déjà passé"
+    fixed = {**run, "scheduling": "fixed"}
+    assert err(session, "create_event", **fixed, source="coach", external_id="s1") == past
+    assert err(session, "create_event", **fixed, rrule="FREQ=WEEKLY;COUNT=3") == past
 
 
 def test_a_training_done_before_its_time_is_reported_and_its_session_removed(
@@ -277,23 +286,55 @@ def test_a_training_done_before_its_time_is_reported_and_its_session_removed(
     assert [s.state for s in row.sessions] == ["cancelled"]
 
 
-def test_a_fixed_event_given_a_window_lasts_that_window(session: Session) -> None:
-    """A fixed event is at its time: moved by the bounds of its window, it lasts them (before:
-    it kept its former duration inside a window of another length)."""
+def test_a_whole_day_stays_planned_the_days_the_clocks_change(session: Session) -> None:
+    """Read again from the base, an event of whole days over a change of clocks (23 h or 25 h
+    long) is still an event with its time: a change of its notes leaves it planned."""
     seed(session)
-    event = ok(
+    for first, last in (("2027-03-27", "2027-03-29"), ("2027-10-31", "2027-10-31")):
+        days = ok(
+            session,
+            "create_event",
+            title="Vacances",
+            all_day=True,
+            start=f"{first}T00:00",
+            all_day_last_day=last,
+        )["activity"]
+        session.flush()
+        session.expire_all()
+        noted = ok(session, "update_event", activity_id=days["id"], notes="x")["activity"]
+        assert (noted["status"], noted["duration_minutes"]) == ("active", days["duration_minutes"])
+
+
+def test_a_deadline_removed_is_removed_whatever_else_is_given(session: Session) -> None:
+    seed(session)
+    task = ok(
         session,
         "create_event",
-        title="Dentiste",
-        scheduling="fixed",
-        start="2026-12-08T10:00",
+        kind="task",
+        title="Rapport",
         duration_minutes=60,
+        deadline="2026-12-10",
     )["activity"]
-    moved = ok(
+    freed = ok(
+        session, "update_event", activity_id=task["id"], clear_deadline=True, deadline="2026-12-20"
+    )
+    assert freed["activity"]["window_end"] is None
+
+
+def test_a_series_keeps_its_window_as_one_occurrence_does(session: Session) -> None:
+    seed(session)
+    first = ok(
         session,
-        "update_event",
-        activity_id=event["id"],
-        window_start="2026-12-09T14:00",
-        window_end="2026-12-09T14:30",
-    )["activity"]
-    assert (moved["status"], moved["duration_minutes"]) == ("active", 30)
+        "create_event",
+        title="Courses",
+        scheduling="flexible",
+        duration_minutes=60,
+        window_start="2026-12-10T18:00",
+        window_end="2026-12-10T20:00",
+        rrule="FREQ=WEEKLY;COUNT=3",
+    )["first"]
+    for scope in ("occurrence", "following", "series"):
+        assert (
+            err(session, "update_event", activity_id=first["id"], scope=scope, duration_minutes=180)
+            == "fenêtre plus courte que la durée"
+        )

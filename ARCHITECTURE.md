@@ -590,7 +590,7 @@ Contrat (implémenté) :
 | Domaine | Opérations |
 |---|---|
 | Lecture | `get_context`, `get_schedule`, `free_time` (temps libre sur une période : les trous du planning publié ; cours suivis, activités fixes, séances placées, flexibles comprises, et trajets occupés ; la nuit est libre ; un cours où l'utilisateur est absent et un événement d'une journée informatif ne bloquent rien ; décisions du 04/12 et du 07/12), `get_summary` (dont, issue #22, `departures` : le premier trajet encore à venir d'aujourd'hui et de demain, jours locaux, `status` `planned` / `none` (aucun trajet, calcul en ordre) / `unavailable` (aucun itinéraire, ou dernier recalcul en échec, ou jamais calculé : jamais lu comme « pas de trajet »), départ conseillé, étapes (lignes, arrêts, quais), `computed_at`, `information_at` ; `home` : le lieu d'où part le premier trajet, sinon la base du jour ; `class_changes` : changements de cours encore à venir relevés par la synchronisation sur 2 jours (`CLASS_CHANGES_PAST`, lus dans son audit), le dernier par cours, typés `moved`, `changed`, `disappeared` (à vérifier : la source ne dit pas pourquoi ; une panne ou un flux suspect ne retire rien) ou `restored`, avec l'identifiant stable `activity:<id>`, les heures d'avant le changement (`previous_start`, `previous_end`) et la salle telle que l'agenda l'écrit (`room`), issue #38), `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert ; filtre `source`, identifiant `external_id` et début planifié `planned_start` de chaque élément, issue #42), `list_places`, `get_location`, `get_rules` (ses conditions : celles des activités encore à faire, et les autres sauf celles dont toutes les plages sont datées et passées), `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` |
-| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; heure `start` d'une activité flexible d'un seul bloc, travail compris : placée et tenue à cette heure par une condition stricte ; étude et tâches : estimation, échéance, découpage, `completed` ; `restore` restaure une activité annulée, et sur une activité qui ne l'est pas il n'y a rien à restaurer : le reste de la demande s'applique, #58), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité), `confirm_activity`, `log_work` (séance entière ou partielle, minutes, correction négative) |
+| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; heure `start` d'une activité flexible d'un seul bloc, travail compris : placée et tenue à cette heure par une condition stricte ; étude et tâches : estimation, échéance, découpage, `completed` ; `restore` restaure une activité annulée, et sur une activité qui ne l'est pas il n'y a rien à restaurer : le reste de la demande s'applique, #58), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité ; fait avant l'heure prévue : accepté), `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id : un remplacement réécrit toute la condition, un champ non redonné reprend sa valeur par défaut, la source est gardée), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation` (tours égaux), `set_base_locations` (rythmes quelconques), `set_residence_switch` (heure d'un seul jour de changement), `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam`, `set_class_attendance` (une occurrence de cours : absent, sans trajet et temps libéré ; partielle, arrivée plus tard ou départ plus tôt aux heures dites, dans le cours ; entière, retour à la normale ; le cours lui-même ne change jamais) |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (Home Assistant seulement, à la remise : pas un outil des assistants, décision du 19/12 ; la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
@@ -776,18 +776,20 @@ Diagrammes d'états : [D05](docs/model/behaviour.md#d05--activity) (activité) e
 Statuts stockés : `active` (non placée sans séance), `to_confirm` (durée du coach ou estimation
 d'une tâche inconnue), `done`, `partial`, `missed`, `cancelled` ; une séance porte les mêmes
 états (`planned` au lieu d'`active`), `cancelled` quand son activité est close. Une contrainte
-CHECK de chaque table n'admet que ces valeurs (migration 0044). `active` ou `to_confirm` se
-déduit de ce que l'activité a, après chaque écriture (`catalog._status`) : elle attend tant
-qu'il lui manque sa durée ou, fixe, son heure (la compétition d'un service sans départ garde
-la fenêtre de son jour), et elle est planifiée dès qu'`update_event` les donne (le départ
-d'une compétition : dans son jour). Une seule règle de cohérence vaut pour la création, la
-modification et cette confirmation (`catalog._coherent`) : la fenêtre finit après son début
-et, pour un événement, contient sa durée. Le mode se demande au seul événement personnel :
-une compétition et une journée entière sont fixes, un entraînement est flexible. Un événement
-terminé garde son horaire (un horaire passé est refusé) ; son titre, ses notes et le reste se
-corrigent encore. Ce qui a été fait se déclare après coup (décision de l'utilisateur du
-23/12) : un événement ajouté alors qu'il est déjà fini est gardé `done`, à l'heure dite
-(celui d'un service reste refusé : son plan n'est pas la parole de l'utilisateur) ; un
+CHECK de chaque table n'admet que ces valeurs (migration 0044). `active` ou `to_confirm` suit
+ce que l'activité a, après chaque écriture (`catalog._settle`) : elle attend tant qu'il lui
+manque sa durée ou, pour la compétition d'un service arrivée sans départ, son heure (elle
+garde la fenêtre de son jour), et elle est planifiée dès qu'`update_event` les donne (le
+départ : dans son jour). Une seule règle de cohérence vaut pour la création, la modification,
+cette confirmation et le modèle d'une série (`catalog._coherent`) : la fenêtre finit après
+son début et, pour un événement, contient sa durée (une heure donnée l'élargit). Le mode se
+demande au seul événement personnel : une compétition et une journée entière sont fixes, un
+entraînement est flexible. Un événement terminé garde son horaire (un horaire passé est
+refusé) ; son titre, ses notes et le reste se corrigent encore. Ce qui a été fait se déclare
+après coup (décision de l'utilisateur du 23/12) : un événement ajouté alors qu'il est déjà
+fini, avec son heure, a eu lieu à cette heure (fixe, quel que soit son mode) et est gardé
+`done` ; sans son heure, elle est demandée ; une série ou l'élément d'un service déjà passés
+restent refusés (ce n'est pas la parole de l'utilisateur) ; un
 entraînement ou un événement fait avant l'heure prévue se déclare fait ou fait en partie, et
 la séance prévue pour lui est retirée (pas commencé, il ne peut pas être manqué). Une fenêtre
 ou une échéance est celle d'une occurrence : demandée à toute
@@ -2579,8 +2581,13 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
   `activity(source, source_ref)` en fait échouer un, la réponse exacte du second n'est pas
   vérifiée.
 - **Refonte par les règles générales (§13).** Faites : la mesure de l'issue #40 (étape 1) et
-  la séparation de la spécification et de son journal (étape 2). À faire : les étapes 3 à 7
-  (issues #58 à #62), dont les défauts relevés par l'audit des règles du 23/12.
+  la séparation de la spécification et de son journal (étape 2) ; de l'étape 3, les défauts
+  et décisions de l'issue #58 (une seule règle de cohérence, état « à confirmer » déduit).
+  À faire : les séries reliées (fin de l'étape 3, issue #41) et les étapes 4 à 7 (issues #59
+  à #62).
+- **Fait avant l'heure et « un entraînement par jour ».** Un entraînement déclaré fait avant
+  l'heure prévue perd sa séance (décision du 23/12) : sans heure connue, il n'est ni au
+  calendrier ni compté dans l'entraînement du jour (`service._trained_today`).
 
 **Calendriers et sources**
 

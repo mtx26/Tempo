@@ -890,8 +890,9 @@ DAY_MINUTES = 24 * 60
 
 SPLITTABLE = (
     "Study or task: done in several sessions (true) or in one block (false), from the user's "
-    "words, never from its place. Omitted: study in sessions, a task in one block; a session "
-    "length asked for splits it, a time given (start) makes one block of it"
+    "words, never from its place. Omitted at creation: study in sessions, a task in one "
+    "block; a session length asked for splits it, a time given (start) with it makes one "
+    "block of it"
 )
 
 
@@ -1074,37 +1075,33 @@ def _event_times(ctx: OpContext, body: EventIn) -> tuple[datetime, datetime, int
     return _local(body.window_start, ctx.tz), _local(body.window_end, ctx.tz), body.duration_minutes
 
 
-def _coherent(kind: str, begin: datetime, end: datetime | None, minutes: int | None) -> None:
+def _coherent(
+    tz: ZoneInfo, kind: str, begin: datetime, end: datetime | None, minutes: int | None
+) -> None:
     """The window of an activity, whatever writes it (creation, change, the duration it waited
-    for): it ends after it begins and, for an event, holds its duration. Work is planned up to
-    its deadline: what does not fit is told by the plan."""
+    for): it ends after it begins and, for an event, holds its duration, on the local clock
+    (a whole day lasts its 24 h the days the clocks change) or in real time. Work is planned
+    up to its deadline: what does not fit is told by the plan."""
     if end is None:
         return
     work = kind in WORK_CATEGORIES
-    if end <= begin:
+    if utc(end) <= utc(begin):
         raise OpError(
             "échéance avant le début du travail" if work else "la fin doit être après le début"
         )
-    if not work and end - begin < timedelta(minutes=minutes or 0):
+    wall = end.astimezone(tz).replace(tzinfo=None) - begin.astimezone(tz).replace(tzinfo=None)
+    if not work and max(wall, utc(end) - utc(begin)) < timedelta(minutes=minutes or 0):
         raise OpError("fenêtre plus courte que la durée")
 
 
-def _status(scheduling: str, begin: datetime, end: datetime | None, minutes: int | None) -> str:
+def _settle(ctx: OpContext, row: ActivityRow, *, waits: bool = False) -> None:
     """An activity that still counts is planned once it has what planning needs, and waits
-    for it until then (``to_confirm``): its duration, and for a fixed one its time (a race a
-    service sent without its start keeps the window of its day)."""
-    timed = scheduling != "fixed" or (
-        end is not None and end - begin == timedelta(minutes=minutes or 0)
-    )
-    return "active" if minutes is not None and timed else "to_confirm"
-
-
-def _settle(ctx: OpContext, row: ActivityRow) -> None:
-    """The status of an activity that still counts follows what it has (``_status``): the one
-    rule after a change, a restoration or a reopening."""
+    for it until then (``to_confirm``): its duration, and for a fixed one its time (``waits``:
+    a race a service sent without its start, still without it). The one rule after a change,
+    a restoration or a reopening."""
     if row.status not in ACTIVE_STATES:
         return
-    status = _status(row.scheduling, row.earliest_start_at, row.latest_end_at, row.duration_minutes)
+    status = "to_confirm" if row.duration_minutes is None or waits else "active"
     if status != row.status:
         row.status = status
         daylight(ctx.session, row, ctx.tz)
@@ -1210,7 +1207,7 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         if body.window_end is None
         else _local(body.window_end, ctx.tz)
     )
-    _coherent(body.kind, begin, end, body.duration_minutes)
+    _coherent(ctx.tz, body.kind, begin, end, body.duration_minutes)
     row, written = _put(
         ctx,
         body,
@@ -1218,13 +1215,32 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
             **values,
             "earliest_start_at": begin,
             "latest_end_at": end,
-            "status": _status("flexible", begin, end, body.duration_minutes),
+            "status": "active" if body.duration_minutes is not None else "to_confirm",
         },
     )
     if body.start is not None:  # a time given (user's decisions of 21/12 and 22/12, #43)
         _at_time(ctx, row, _local(body.start, ctx.tz))
     ctx.session.flush()
     return {"activity": activity_out(row), **written}
+
+
+def _mode(ctx: OpContext, body: EventIn) -> str | None:
+    """Fixed or flexible, asked only when nothing says it: a race and a whole day are fixed, a
+    training is flexible, study and tasks too; and what is told once over, with its time,
+    took place at that time (fixed), whatever its kind."""
+    if body.kind in WORK_CATEGORIES:
+        return body.scheduling
+    if body.start is not None and body.source is None and not body.rrule and not body.all_day:
+        end = body.end or (
+            body.duration_minutes and body.start + timedelta(minutes=body.duration_minutes)
+        )
+        if end and _local(end, ctx.tz) <= ctx.now:
+            return "fixed"
+    if body.scheduling is not None:
+        return body.scheduling
+    if body.kind == "race" or body.all_day:
+        return "fixed"
+    return "flexible" if body.kind == "training" else None
 
 
 def _put(
@@ -1285,12 +1301,7 @@ def _put(
     label="ajout de l'activité",
 )
 def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
-    if body.scheduling is None and body.kind not in WORK_CATEGORIES:
-        # Asked only when the kind does not say it: a race and a whole day are fixed, a
-        # training is flexible.
-        fixed = body.kind == "race" or body.all_day
-        mode = "fixed" if fixed else "flexible" if body.kind == "training" else None
-        body = body.model_copy(update={"scheduling": mode})
+    body = body.model_copy(update={"scheduling": _mode(ctx, body)})
     _check_source(body)
     if body.place_id is not None:  # '' = no place, as for update_event
         place = _place(ctx, body.place_id) if body.place_id else None
@@ -1312,16 +1323,16 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if body.kind == "race" and (body.scheduling != "fixed" or body.all_day):
         raise OpError("une compétition est toujours fixe : son heure de départ est nécessaire")
     begin, finish, duration = _event_times(ctx, body)
-    _coherent(body.kind, begin, finish, duration)
+    _coherent(ctx.tz, body.kind, begin, finish, duration)
     scheduling = "fixed" if body.all_day else body.scheduling
     given = None if body.start is None or scheduling == "fixed" else _local(body.start, ctx.tz)
-    # Added once over, it is what the user says happened (decision of 23/12): kept as done, at
-    # the time given. The plan of a service is not the user's word.
-    over = finish <= ctx.now and not body.rrule
-    if over and body.source is not None:
+    # Added once over, it is what the user says happened (decision of 23/12): kept as done at
+    # its time (``_mode``). Not a series, nor the plan of a service: not the user's word.
+    over = finish <= ctx.now
+    if over and (body.source is not None or body.rrule):
         raise OpError("l'événement est déjà passé")
-    if over and given is not None and duration is not None:
-        begin, finish, given = given, given + timedelta(minutes=duration), None
+    if over and scheduling != "fixed":
+        raise OpError("l'événement est déjà passé : heure à laquelle il a eu lieu non précisée")
     # Not given: the default of its kind (``ActivityRow.late_allowed``).
     tolerated = {} if body.late_allowed is None else {"late_allowed": body.late_allowed}
     values = {
@@ -1357,7 +1368,11 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
             "earliest_start_at": begin,
             "latest_end_at": finish,
             # Without its duration, or a race without its start (a service's): to confirm.
-            "status": "done" if over else _status(scheduling, begin, finish, duration),
+            "status": "done"
+            if over
+            else "to_confirm"
+            if duration is None or (body.kind == "race" and body.start is None)
+            else "active",
         },
     )
     if given is not None:
@@ -1383,7 +1398,10 @@ class EventUpdateIn(Strict):
         "series); a start given in the same request applies after",
     )
     duration_minutes: int | None = Field(
-        default=None, gt=0, description="Study and tasks: the whole estimated work"
+        default=None,
+        gt=0,
+        description="Study and tasks: the whole estimated work. An event: its length (given "
+        "to one that waited for it, it is planned)",
     )
     window_start: datetime | None = None
     window_end: datetime | None = None
@@ -1464,18 +1482,16 @@ def _class(ctx: OpContext, activity_id: str) -> ActivityRow:
 def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> list[str]:
     """Study or a task: its estimate, deadline, splitting, window start."""
     changed: list[str] = []
-    if body.clear_deadline:
-        row.latest_end_at = None
-    if body.deadline is not None:  # over the end of its window, as at its creation
-        row.latest_end_at = end_of_day(body.deadline, ctx.tz)
-    elif body.window_end is not None:
-        row.latest_end_at = _local(body.window_end, ctx.tz)
-    if body.clear_deadline or {body.deadline, body.window_end} != {None}:
+    # Its deadline, over the end of its window as at its creation; removed, that end if given.
+    kept = body.deadline is not None and not body.clear_deadline
+    end = end_of_day(body.deadline, ctx.tz) if kept and body.deadline else body.window_end
+    if end is not None or body.clear_deadline:
+        row.latest_end_at = None if end is None else _local(end, ctx.tz)
         changed.append("deadline")
     if body.window_start is not None:
         row.earliest_start_at = _local(body.window_start, ctx.tz)
         changed.append("window")
-    _coherent(row.kind, row.earliest_start_at, row.latest_end_at, None)
+    _coherent(ctx.tz, row.kind, row.earliest_start_at, row.latest_end_at, None)
     if {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}:
         row.session_min, row.session_max = _bounds(body, row)
         changed.append("sessions")
@@ -1547,23 +1563,25 @@ def _apply_event_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) 
     if body.clear_time and given_at(ctx.session, row.id, ctx.tz) is not None:
         set_conditions(ctx.session, row.id, "time", True, [])
         changed.append("start")
+    # A fixed one that waits for its time (a service's race) keeps the window of its day.
+    waiting = row.status == "to_confirm" and row.scheduling == "fixed"
     if row.kind in WORK_CATEGORIES:
         changed += _apply_work_changes(ctx, row, body)
     else:
-        changed += _apply_time_changes(ctx, row, body)
+        changed += _apply_time_changes(ctx, row, body, waiting)
     _time_kept(ctx, row, body)
-    _coherent(row.kind, row.earliest_start_at, row.latest_end_at, row.duration_minutes)
-    _settle(ctx, row)
+    _coherent(ctx.tz, row.kind, row.earliest_start_at, row.latest_end_at, row.duration_minutes)
+    _settle(ctx, row, waits=waiting and not {"start", "scheduling"} & set(changed))
     return changed
 
 
-def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> list[str]:
+def _apply_time_changes(
+    ctx: OpContext, row: ActivityRow, body: EventUpdateIn, waiting: bool
+) -> list[str]:
     """The time of an event: its start (fixed: moved; flexible: the time given, held there), its
     mode, its window."""
     changed: list[str] = []
     assert row.latest_end_at is not None  # noqa: S101 - an event has its window
-    # A fixed one that waits for its time (a service's race) keeps the window of its day.
-    waiting = row.status == "to_confirm" and row.scheduling == "fixed"
     if row.kind == "race" and body.scheduling == "flexible":
         raise OpError("une compétition est toujours fixe")
     duration = timedelta(minutes=row.duration_minutes or 0)
@@ -1575,7 +1593,7 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
             if chosen is None:
                 raise OpError("indiquez l'heure à laquelle l'activité devient fixe")
             begin = _local(chosen, ctx.tz)
-            row.earliest_start_at, row.latest_end_at = begin, begin + duration
+            row.earliest_start_at, row.latest_end_at = begin, begin + _length(row)
             row.place(None)
         elif not window:
             raise OpError("indiquez la fenêtre dans laquelle Tempo peut la placer")
@@ -1584,11 +1602,9 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     elif body.start is not None:
         begin = _local(body.start, ctx.tz)
         if row.scheduling == "fixed":
-            if row.duration_minutes is None:
-                raise OpError("durée non précisée")
             if waiting and not row.earliest_start_at <= begin < row.latest_end_at:
                 raise OpError("le départ doit être le jour de la course")
-            row.earliest_start_at, row.latest_end_at = begin, begin + duration
+            row.earliest_start_at, row.latest_end_at = begin, begin + _length(row)
         else:
             _at_time(ctx, row, begin)
         changed.append("start")
@@ -1598,11 +1614,9 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
         begin = _local(body.window_start or row.earliest_start_at, ctx.tz)
         finish = _local(body.window_end or row.latest_end_at, ctx.tz)
         row.earliest_start_at, row.latest_end_at = begin, finish
-        if row.scheduling == "fixed" and not waiting:  # an imposed time: its window is its length
-            row.duration_minutes = int((finish - begin).total_seconds() // 60)
         changed.append("window")
     # Its duration is judged once the time given is held again (``_apply_event_changes``).
-    _coherent(row.kind, row.earliest_start_at, row.latest_end_at, None)
+    _coherent(ctx.tz, row.kind, row.earliest_start_at, row.latest_end_at, None)
     # Over, an event keeps its time: the rest of it is still corrected (its title, its notes).
     timed = changed or body.duration_minutes is not None or body.restore
     if timed and row.latest_end_at <= ctx.now:
@@ -1611,6 +1625,13 @@ def _apply_time_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     if body.restore or moved or {body.place_id, body.indoor} != {None}:
         daylight(ctx.session, row, ctx.tz)
     return changed
+
+
+def _length(row: ActivityRow) -> timedelta:
+    """The length of an activity given an imposed time: it needs its duration."""
+    if row.duration_minutes is None:
+        raise OpError("durée non précisée")
+    return timedelta(minutes=row.duration_minutes)
 
 
 def _template_changes(ctx: OpContext, body: EventUpdateIn, row: ActivityRow) -> dict[str, Any]:
@@ -1758,6 +1779,11 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     template = {**series.template, **changes}
     _goal_held(template)
     moved = body.start is not None and not goal
+    # As for one occurrence: a flexible one not held at a time keeps its window.
+    free = template.get("scheduling") == "flexible" and template.get("time_minutes") is None
+    window = 0 if goal or moved or not free else int(template.get("window_minutes") or 0)
+    if window and int(template.get("duration_minutes") or 0) > window:
+        raise OpError("fenêtre plus courte que la durée")
     if body.scope == "series" and not moved:
         updated = update_series(ctx.session, series, changes, ctx.now)
         return {
