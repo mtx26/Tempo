@@ -85,6 +85,22 @@ def agree(session: Session, proposal: uuid.UUID, now: datetime = NOW) -> tuple[s
     return confirm(context(session, now), DecideIn(proposal_id=proposal, approve=True))
 
 
+def nothing_begins(session: Session, asked: datetime, end: datetime, agreed: datetime) -> None:
+    """Nothing is placed from ``end`` (the end of the session under way) to the agreement: a
+    strict condition of everything flexible, set at ``asked``. The solver returns any of several
+    plans of equal cost (issue #40): in some, a session of another activity begins right at that
+    end, which makes the preview obsolete for itself (a session it places has begun), as its
+    rule wants, and hides what the test is about."""
+    gap = {
+        "from": f"{agreed.astimezone(TZ):%Y-%m-%d}",
+        "to": f"{agreed.astimezone(TZ):%Y-%m-%d}",
+        "start": f"{end.astimezone(TZ):%H:%M}",
+        "end": f"{agreed.astimezone(TZ) + timedelta(minutes=1):%H:%M}",
+    }
+    avoided = {"wanted": False, "strict": True, "ranges": [gap]}
+    assert run_operation(context(session, asked), "set_condition", avoided)["ok"]
+
+
 def no_calculation(*_: Any, **__: Any) -> NoReturn:
     raise AssertionError("aucun calcul à l'accord : l'aperçu est publié tel quel")
 
@@ -632,16 +648,7 @@ def test_a_session_the_request_reports_never_makes_it_obsolete(
     reported: dict[str, Any] = {"activity_id": f"{prefix}{first.activity_id}", "outcome": outcome}
     if outcome == "partial":  # all but its last 10 minutes: too short a remainder to plan now
         reported["actual_minutes"] = (asked - first.start_at) // timedelta(minutes=1)
-    # No study begins between the end of that session and the agreement: one placed there would
-    # make the preview obsolete for itself (a session it places has begun), as its rule wants.
-    gap = {
-        "from": f"{agreed.astimezone(TZ):%Y-%m-%d}",
-        "to": f"{agreed.astimezone(TZ):%Y-%m-%d}",
-        "start": f"{first.end_at.astimezone(TZ):%H:%M}",
-        "end": f"{agreed.astimezone(TZ) + timedelta(minutes=1):%H:%M}",
-    }
-    avoided = {"wanted": False, "strict": True, "category": "study", "ranges": [gap]}
-    assert run_operation(context(session, asked), "set_condition", avoided)["ok"]
+    nothing_begins(session, asked, first.end_at, agreed)
     proposal, _, _ = preview(session, [{"name": "report_activity", "arguments": reported}], asked)
     row = session.get_one(ProposalRow, proposal)
     row.expires_at = agreed + timedelta(minutes=1)  # within its validity
@@ -698,6 +705,7 @@ def test_a_request_reporting_another_activity_leaves_the_session_under_way_obsol
     assert first.start_at <= asked
     activity = club.id if declared == "club" else first.activity_id
     done = {"activity_id": str(activity), "outcome": "done"}
+    nothing_begins(session, asked, first.end_at, agreed)
     proposal, _, _ = preview(session, [{"name": "report_activity", "arguments": done}], asked)
     row = session.get_one(ProposalRow, proposal)
     row.expires_at = agreed + timedelta(minutes=1)  # within its validity
@@ -724,7 +732,8 @@ def test_a_session_reported_missed_before_the_preview_never_makes_it_obsolete(
     assert first.state == "missed"
     asked = first.end_at - timedelta(minutes=10)
     agreed = first.end_at + timedelta(minutes=2)
-    later = {**CLUB, "start": "2026-12-10T16:00"}  # nothing of its plan begins before agreed
+    later = {**CLUB, "start": "2026-12-10T16:00"}
+    nothing_begins(session, asked, first.end_at, agreed)
     proposal, _, _ = preview(session, [{"name": "create_event", "arguments": later}], asked)
     row = session.get_one(ProposalRow, proposal)
     row.expires_at = agreed + timedelta(minutes=1)  # within its validity
