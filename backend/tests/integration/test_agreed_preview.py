@@ -844,6 +844,8 @@ def test_a_preview_says_what_changes_in_the_words_of_the_request(session: Sessio
     dated = told("set_condition", wanted=True, strict=True, ranges=mornings)
     assert "Condition : voulu (strict) pour tout, de 08:00 à 12:00 du 10/12 au 12/12." in dated
     study = ok_op(session, "create_event", kind="study", title="Chimie", duration_minutes=600)
+    exam = told("update_event", activity_id=study["activity"]["id"], window_end="2026-12-11T14:00")
+    assert "« Chimie » (600 min), échéance le 11/12 à 13:59." in exam  # its own time (#69)
     longer = told("update_event", activity_id=study["activity"]["id"], duration_minutes=700)
     assert "Modification de l'activité « Chimie » (700 min)." in longer
     logged = told("log_work", activity_id=study["activity"]["id"], minutes=60)

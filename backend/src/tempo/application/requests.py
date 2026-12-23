@@ -1425,8 +1425,7 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         else:
             action += f" le {at.astimezone(tz):%d/%m à %H:%M}"
     if work and not per and (end := entity.get("window_end")):
-        last = datetime.fromisoformat(end).astimezone(tz) - timedelta(minutes=1)
-        action += f", échéance le {last:%d/%m}"
+        action += f", échéance {deadline_words(datetime.fromisoformat(end), tz)}"
     if exceeded := result.get("deadline_exceeded"):
         action += (
             f", échéance dépassée (prévue {deadline_words(datetime.fromisoformat(exceeded), tz)})"
