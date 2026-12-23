@@ -19,6 +19,7 @@ from tempo.application.requests import Change, DecideIn, ProposeIn, confirm, pre
 from tempo.assistant.catalog import OpContext, kept_activities, run_operation
 from tempo.db.models import (
     ActivityRow,
+    ConditionRow,
     NotificationRow,
     PhonePositionRow,
     PlanItemRow,
@@ -843,7 +844,18 @@ def test_a_preview_says_what_changes_in_the_words_of_the_request(session: Sessio
     mornings = [{"start": "08:00", "end": "12:00", "from": "2026-12-10", "to": "2026-12-12"}]
     dated = told("set_condition", wanted=True, strict=True, ranges=mornings)
     assert "Condition : voulu (strict) pour tout, de 08:00 à 12:00 du 10/12 au 12/12." in dated
+    one_day = [{"from": "2026-12-25", "to": "2026-12-25"}]
+    assert "évité (strict) pour tout, le 25/12." in told(
+        "set_condition", wanted=False, strict=True, ranges=one_day
+    )
+    night = session.scalars(select(ConditionRow).where(ConditionRow.category.is_(None))).first()
+    assert night is not None
+    assert "Retrait de la condition : évité (strict) pour tout, de " in told(
+        "delete_condition", id=str(night.id)
+    )
     study = ok_op(session, "create_event", kind="study", title="Chimie", duration_minutes=600)
+    short = told("update_event", activity_id=study["activity"]["id"], session_max_minutes=60)
+    assert "« Chimie » (600 min), séances de 60 min au plus." in short
     exam = told("update_event", activity_id=study["activity"]["id"], window_end="2026-12-11T14:00")
     assert "« Chimie » (600 min), échéance le 11/12 à 13:59." in exam  # its own time (#69)
     longer = told("update_event", activity_id=study["activity"]["id"], duration_minutes=700)

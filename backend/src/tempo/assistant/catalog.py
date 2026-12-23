@@ -2660,8 +2660,9 @@ def delete_condition(ctx: OpContext, body: ConditionIdIn) -> dict[str, Any]:
     if row.source == "time" and row.activity_id is not None:
         # The user's time removed: an occurrence no longer follows the time of its series.
         ctx.session.get_one(ActivityRow, row.activity_id).user_modified = True
+    shown = condition_out(row)  # which one: a preview names it
     ctx.session.delete(row)
-    return {"deleted": str(row.id)}
+    return {"deleted": str(row.id), "condition": shown}
 
 
 class IdIn(Strict):

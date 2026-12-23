@@ -1442,6 +1442,7 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
         action += (
             f", échéance dépassée (prévue {deadline_words(datetime.fromisoformat(exceeded), tz)})"
         )
+    action += _sessions(entity, result.get("changed") or ())
     if rule := result.get("rrule"):
         action += f", {_recurrence(rule, tz)}"
     action += _occurrences(result)
@@ -1496,7 +1497,9 @@ def _condition(condition: dict[str, Any], session: Session) -> str:
             parts.append("le " + ", ".join(_DAYS[day] for day in item["days"]))
         if item.get("start") or item.get("end"):
             parts.append(f"de {item.get('start') or '00:00'} à {item.get('end') or '24:00'}")
-        if item.get("from") or item.get("to"):
+        if item.get("from") and item.get("from") == item.get("to"):
+            parts.append(f"le {_dated(item['from'])}")
+        elif item.get("from") or item.get("to"):
             parts.append(
                 " ".join(f"{word} {_dated(item[key])}" for key, word in _DATED if item.get(key))
             )
@@ -1556,6 +1559,14 @@ def _occurrences(result: dict[str, Any]) -> str:
     fields = result.get("changed", ())
     changed = dict.fromkeys(_CHANGED[field] for field in fields if field in _CHANGED)
     return f", {_SCOPES[scope]}" + (f" : {', '.join(changed)}" if changed else "")
+
+
+def _sessions(entity: dict[str, Any], changed: Collection[str]) -> str:
+    """The new session lengths of an activity whose splitting changed, in words (#67)."""
+    if "sessions" not in changed:
+        return ""
+    bounds = entity.get("session_minutes")
+    return ", en un seul bloc" if bounds is None else f", séances de {bounds[1]} min au plus"
 
 
 _REPORTED = {"done": "terminée", "partial": "faite en partie", "missed": "manquée"}
