@@ -6,8 +6,7 @@ argument-hint: "[périmètre : tout, paquet, module ou question]"
 
 # audit
 
-Applique les [règles de Tempo](../../../AGENTS.md), notamment « Agents spécialisés et
-orchestration ». Périmètre demandé : $ARGUMENTS (tout le backend et le contrat Home
+Applique les [règles de Tempo](../../../AGENTS.md), notamment « Agents and tools ». Périmètre demandé : $ARGUMENTS (tout le backend et le contrat Home
 Assistant s'il est vide).
 
 L'audit ne modifie aucun fichier du projet. Seuls `.analysis/` et le graphe local évoluent.
@@ -27,7 +26,7 @@ L'audit ne modifie aucun fichier du projet. Seuls `.analysis/` et le graphe loca
 
 Lance dans un seul message les agents retenus, sans leur transmettre les conclusions des
 autres. Chaque consigne donne le périmètre, le dossier de mesure, les questions et le format
-de constat d'AGENTS.md.
+de constat ci-dessous.
 
 | Agent | Question |
 |---|---|
@@ -70,3 +69,10 @@ Une proposition non réfutée reste `supposée` tant que l'agent principal ne l'
 4. Livre la synthèse dans la conversation. Une décision retenue par l'utilisateur rejoint
    ARCHITECTURE.md par le skill `design-architecture` ou `refactor` ; sa mise en œuvre peut
    suivre les skills Superpowers `brainstorming` et `writing-plans` (`docs/superpowers/`).
+
+## Format d'un constat
+
+Chaque constat donne : emplacement (`fichier:ligne`), preuve (commande, mesure, extrait, ou
+source externe avec sa version), statut `vérifié` ou `supposé`, impact, proposition et
+garanties à préserver. Il se termine par les points non vérifiés et les questions pour
+l'utilisateur.

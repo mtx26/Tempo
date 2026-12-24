@@ -6,7 +6,7 @@ argument-hint: "[refactorisation approuvée ou étape]"
 
 # refactor
 
-Applique les [règles de Tempo](../../../AGENTS.md), notamment « Refactoring ». Objet :
+Applique les [règles de Tempo](../../../AGENTS.md), notamment « Changing code ». Objet :
 $ARGUMENTS
 
 ## Préalables (agent principal)

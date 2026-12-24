@@ -29,5 +29,5 @@ Tu établis, preuves à l'appui, ce qui existe déjà avant qu'on écrive du cod
 
 - Cite chaque source avec URL, version et date ; distingue la documentation lue de la
   supposition.
-- Applique les règles d'hébergement et de remplacement d'AGENTS.md : sans avantage vérifié,
+- Applique la règle d'hébergement d'AGENTS.md : sans avantage vérifié,
   recommande le statu quo.
