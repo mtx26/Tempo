@@ -1794,8 +1794,9 @@ linéaires (`_Builder.hinters`) : le départ est une solution complète. Il repr
 publié : les séances qui se suivent sans pause (la pause est une préférence) et plusieurs
 activités avec trajets entre deux mêmes engagements fixes, chaînées dans l'ordre de leurs
 débuts (retour à la base entre deux jours). Un plan recalculé sans changement est ainsi
-retrouvé même quand le temps de calcul manque (issue #65 ; mesuré à 90 h de charge : 2, 0, 6,
-7, 2 séances déplacées sur cinq recalculs, contre 21, 24, 17, 27, 34).
+retrouvé même quand le temps de calcul manque (issue #65 ; mesuré à 90 h de charge : 0, 0 et 2
+séances déplacées sans changement, 15 et 7 après l'ajout d'un événement fixe, contre 21 à 34
+dans tous les cas avant).
 
 La part quotidienne régulière vaut le travail restant divisé par les jours utiles avant
 l'échéance, au moins une séance de la durée maximale (120 min par défaut).
