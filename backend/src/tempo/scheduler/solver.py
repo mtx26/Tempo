@@ -1493,9 +1493,11 @@ class _Builder:
             self.model.add_hint(self.model.get_int_var_from_proto_index(var), value)
 
     def _travel_hints(self, net: TravelNetwork) -> list[Span]:
-        """Each located activity inserted alone in a gap at its cheapest feasible start (its
-        published start first), most constrained first; the other gaps kept as they are.
-        Returns the time this takes (activities and journeys)."""
+        """Each located activity inserted in a gap at its cheapest feasible start (its published
+        start first), most constrained first: alone, or among those already inserted there
+        when ways link them in the order of their starts, so that a published plan with several
+        activities between two commitments is found again whole (#65); the other gaps kept as
+        they are. Returns the time this takes (activities and journeys)."""
         model = self.model
         by_arc: dict[tuple[Step, Step], list[_Way]] = {}
         for way in self.ways:
@@ -1510,13 +1512,38 @@ class _Builder:
             for gap in range(n)
             if (ways := by_arc.get((gap, gap + 1)))
         }
-        held: list[Span] = list(self._busy())
-        used: set[int] = set()
+
+        def route(
+            gap: int, chain: list[tuple[_Activity, int]]
+        ) -> tuple[list[_Way], list[Span]] | None:
+            """The ways along ``chain`` (activities and their starts, in time order) inserted in
+            ``gap``, and the time they take with it; None: no way, or they overlap."""
+            at = {id(act): k for act, k in chain}
+            steps: list[Step] = [gap, *(act.item.ref for act, _ in chain), gap + 1]
+            ways: list[_Way] = []
+            taken = [(act.starts[k], act.starts[k] + act.item.minutes) for act, k in chain]
+            for arc in itertools.pairwise(steps):
+                for way in by_arc.get(arc, []):
+                    parts = [p[0 if a is None else at[id(a)]] for a, p in way.parts]
+                    if all(part is not None for part in parts):
+                        ways.append(way)
+                        taken += [s for part in parts if part is not None for s in spans(part)]
+                        break
+                else:
+                    return None
+            taken = sorted(span for span in taken if span[1] > span[0])
+            if any(a[1] > b[0] for a, b in itertools.pairwise(taken)):
+                return None
+            return ways, taken
+
+        busy: list[Span] = list(self._busy())
+        chains: dict[int, list[tuple[_Activity, int]]] = {}
+        routes: dict[int, tuple[list[_Way], list[Span]]] = {}
         trained: dict[int, str] = {}
         """The days taken by a training, with its demand (one training a day)."""
         located = [(i, a) for i, a in enumerate(self.activities) if net.located(i)]
         for index, act in sorted(located, key=lambda ia: len(ia[1].starts)):
-            aid, (_, _, costs) = act.item.ref, self.candidates[index]
+            (_, _, costs) = self.candidates[index]
             demand = act.item.demand
             previous = None if act.item.previous is None else self.clock.floor(act.item.previous)
             order = sorted(
@@ -1527,38 +1554,42 @@ class _Builder:
                 ),
                 key=lambda k: (act.starts[k] != previous, costs[k] if k < len(costs) else 0),
             )
-            # Its first start and free gap with a way into and out of the gap there, when the
-            # time they take with it overlaps nothing held and no other gap kept as it is.
-            for k, gap in itertools.product(order, sorted(set(range(n)) - used)):
-                into = next((w for w in by_arc.get((gap, aid), []) if w.at(k) is not None), None)
-                out = next((w for w in by_arc.get((aid, gap + 1), []) if w.at(k) is not None), None)
-                if into is None or out is None:
+            # Its first start and gap with ways through the gap there, when the time they take
+            # overlaps nothing held and no other gap.
+            for k, gap in itertools.product(order, range(n)):
+                chain = sorted(
+                    [*chains.get(gap, []), (act, k)], key=lambda member: member[0].starts[member[1]]
+                )
+                found = route(gap, chain)
+                if found is None:
                     continue
-                start = act.starts[k]
-                taken = [
-                    *spans(into.at(k) or Passage()),
-                    (start, start + act.item.minutes),
-                    *spans(out.at(k) or Passage()),
+                others = busy + [
+                    s
+                    for g in range(n)
+                    if g != gap
+                    for s in (routes[g][1] if g in routes else default.get(g, []))
                 ]
-                others = held + [s for g, d in default.items() if g != gap for s in d]
-                if not any(s < oe and os < e for s, e in taken for os, oe in others if e > s):
+                if not any(s < oe and os < e for s, e in found[1] for os, oe in others):
                     break
             else:
                 model.add_hint(act.present, 0)
                 continue
-            used.add(gap)
-            held += taken
+            chains[gap], routes[gap] = chain, found
             if demand.training:
                 trained[act.days[k]] = demand.id
-            model.add_hint(act.present, 1)
-            model.add_hint(act.index, k)
-            model.add_hint(self.circuit[gap], 0)
-            model.add_hint(into.choice, 1)
-            model.add_hint(out.choice, 1)
+        held = busy
         for gap in range(n):
-            if gap not in used:
+            if gap not in chains:
                 model.add_hint(self.circuit[gap], 1)
                 held += default.get(gap, [])
+                continue
+            model.add_hint(self.circuit[gap], 0)
+            for member, k in chains[gap]:
+                model.add_hint(member.present, 1)
+                model.add_hint(member.index, k)
+            for way in routes[gap][0]:
+                model.add_hint(way.choice, 1)
+            held += routes[gap][1]
         for day, by_demand in self.training_on.items():
             for owner, on in by_demand.items():
                 model.add_hint(on, trained.get(day) == owner)

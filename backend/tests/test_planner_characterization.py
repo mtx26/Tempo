@@ -23,6 +23,7 @@ from tempo.planning.engine import (
 )
 from tempo.planning.planner import plan
 from tempo.scheduler.model import Session
+from tempo.scheduler.solver import _Builder
 from tempo.timeutil import Interval, utc
 from tempo.transport.access import Access, AccessRouting
 from tempo.transport.location import DeclaredStay, PhonePosition
@@ -589,3 +590,48 @@ def test_a_session_with_a_feasible_slot_and_real_journeys_is_placed() -> None:
     outcome = plan(_brittle_problem(), BRITTLE_TRAINS)
     assert outcome.unplaced_activities == []
     assert [i.code for i in outcome.issues] == []
+
+
+def test_the_start_keeps_every_published_training_between_two_commitments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #65: several trainings published between the same two commitments are all found
+    again in the solver's start, at their published times (one only before: the others were
+    said not placed, and a plan computed again without any change moved)."""
+    published = {"a": at(8, 15), "b": at(9, 15), "c": at(10, 15)}
+    requests = [
+        ActivityRequest(
+            name,
+            name,
+            timedelta(minutes=60),
+            at(8, 8),
+            at(10, 20),
+            training=True,
+            previous=(Interval(start, start + timedelta(minutes=60)),),
+            allowed=(Interval(at(8, 8), at(10, 20)),),
+        )
+        for name, start in published.items()
+    ]
+    hinted: dict[str, datetime | None] = {}
+    warm = _Builder.warm_start
+
+    def spied(self: _Builder) -> None:
+        warm(self)
+        proto = self.model.proto.solution_hint
+        values = dict(zip(proto.vars, proto.values, strict=True))
+        for act in self.activities:
+            present = values.get(act.present.index)
+            start = self.clock.to_datetime(act.starts[values[act.index.index]]) if present else None
+            hinted[act.item.demand.id] = start
+
+    monkeypatch.setattr(_Builder, "warm_start", spied)
+    plan(
+        data(
+            now=at(7, 20),
+            horizon_end=at(11, 23, 59),
+            commitments=[lecture(11, 8, 10)],
+            activities=requests,
+        ),
+        FakeRouting(),
+    )
+    assert hinted == published
