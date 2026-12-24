@@ -7,12 +7,15 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tempo.assistant.catalog import CATALOG, run_operation
-from tempo.db.models import ActivityRow
+from tempo.db.models import ActivityRow, PlanItemRow
+from tempo.planning.service import replan
 from tests.integration.test_operations import ctx, err, ok
-from tests.integration.test_planning_service import NOW, at, seed
+from tests.integration.test_planning_service import NOW, TZ, at, seed
+from tests.test_engine import FakeRouting
 
 pytestmark = pytest.mark.integration
 
@@ -146,7 +149,7 @@ def test_study_is_split_and_a_task_is_one_block_unless_said(session: Session) ->
         duration_minutes=180,
         splittable=False,
     )
-    assert study["activity"]["session_minutes"] == [1, 120]
+    assert study["activity"]["session_minutes"] == [30, 120]
     assert task["activity"]["session_minutes"] is None
     assert whole["activity"]["session_minutes"] is None
 
@@ -163,12 +166,12 @@ def test_session_bounds_given_split_the_work(session: Session) -> None:
         duration_minutes=300,
         session_max_minutes=60,
     )["activity"]
-    assert task["session_minutes"] == [1, 60]
+    assert task["session_minutes"] == [30, 60]
     block = ok(session, "create_event", kind="task", title="Ménage", duration_minutes=120)
     changed = ok(
         session, "update_event", activity_id=block["activity"]["id"], session_max_minutes=45
     )
-    assert changed["activity"]["session_minutes"] == [1, 45]
+    assert changed["activity"]["session_minutes"] == [30, 45]
     told = err(
         session,
         "create_event",
@@ -358,3 +361,32 @@ def test_a_series_held_at_a_time_and_made_longer_is_freed_again(session: Session
     ok(session, "update_event", activity_id=first["id"], scope="series", duration_minutes=150)
     freed = ok(session, "update_event", activity_id=first["id"], scope="series", clear_time=True)
     assert freed["changed"] == ["start"]
+
+
+def test_a_session_of_study_lasts_at_least_half_an_hour(session: Session) -> None:
+    """User's decision of 24/12 (#47): no session of study shorter than 30 minutes by default
+    (no more quarters of an hour squeezed between two commitments); a rest shorter than that
+    is not planned, the activity keeps showing it as left."""
+    seed(session)
+    study = ok(session, "create_event", kind="study", title="Chimie", duration_minutes=120)
+    assert study["activity"]["session_minutes"] == [30, 120]
+    short = ok(session, "create_event", kind="study", title="Fiche", session_max_minutes=20)
+    assert short["activity"]["session_minutes"] == [20, 20]  # asked shorter: as asked
+    ok(session, "log_work", activity_id=study["activity"]["id"], minutes=105)
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    rest = [
+        (item.end_at - item.start_at) // timedelta(minutes=1)
+        for item in session.scalars(
+            select(PlanItemRow).where(
+                PlanItemRow.activity_id == uuid.UUID(study["activity"]["id"]),
+                PlanItemRow.state == "planned",
+            )
+        )
+    ]
+    assert rest == []
+    (left,) = [
+        a["remaining_minutes"]
+        for a in ok(session, "list_activities")["activities"]
+        if a["title"] == "Chimie"
+    ]
+    assert left == 15

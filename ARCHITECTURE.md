@@ -675,8 +675,9 @@ Règles du modèle :
   `earliest_start_at..latest_end_at` ; une flexible se place dans cette fenêtre, dont la fin est
   son échéance (`latest_end_at` NULL : sans échéance, elle utilise le temps disponible), en
   séances : un seul bloc de toute sa durée, ou découpée en séances de `session_min` à
-  `session_max` minutes (étude et tâches fractionnables : par défaut jusqu'à 120, sans séance
-  minimale, `MIN_SESSION_MINUTES` = 1 : issue #47) pour sa durée
+  `session_max` minutes (étude et tâches fractionnables : par défaut de 30 à 120,
+  `MIN_SESSION_MINUTES` = 30 : décision de l'utilisateur du 24/12, issue #47 ; un reste plus
+  court n'est pas planifié, l'activité le montre comme restant) pour sa durée
   totale (`duration_minutes`, NULL : à confirmer, conservée mais non planifiée). Ses séances
   sont des lignes `plan_item` écrites par la publication, `ActivityRow.place` (heure donnée
   par `create_event` ou `update_event` à une activité d'un seul bloc, de toute catégorie,
@@ -1735,8 +1736,8 @@ audite de nouveau.
   n'interdit aucune séance placée autour de lui : il est impossible avec ou sans elle
   (`planner._Network._impossible`, issue #63) ;
 - longueur des séances : une activité d'un bloc toute sa durée ; découpée, entre les bornes de
-  son activité (par défaut jusqu'à 120 min pour l'étude et les tâches, sans séance minimale :
-  seule la grille borne la plus courte ; issue #47), sur la grille
+  son activité (par défaut de 30 à 120 min pour l'étude et les tâches : plus de quart d'heure
+  glissé entre deux engagements quand une échéance presse ; issue #47), sur la grille
   (`session_preferences.granularity_minutes`, 15 min) ; jamais plus de travail que le reste
   arrondi à la grille (`Preferences.to_plan`, appliqué aussi par le validateur) : quand une
   séance minimale est demandée pour l'activité, un reste plus court qu'elle n'est pas placé et
@@ -1809,7 +1810,7 @@ avant le départ (`departure_notice_minutes`),
 trajet maximal 180 min ; valeurs générales des séances (`session_preferences`) : grille
 15 min, pause 15 min, écart de 60 min entre deux séances d'une même activité
 (`min_gap_same_activity_minutes`) ; les bornes des séances sont sur chaque activité (jusqu'à
-120 min, la plus longue préférée, sans séance minimale par défaut, pour l'étude et les tâches
+120 min, la plus longue préférée, 30 min au moins par défaut, pour l'étude et les tâches
 fractionnables).
 
 **Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`). Une
@@ -2551,7 +2552,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 | B02 Événements | Vérifié | Fixe, flexible, journée entière occupée ou informative, plusieurs jours, série, exception, « suivantes », série entière, heure donnée (condition stricte datée, #43) (`test_operations.py`, `test_conditions.py`). |
 | B03 Tâches | Vérifié | Activités `task` : sans durée puis estimée, planifiée, progression idempotente, minutes déclarées au-delà de la séance enregistrées telles quelles (#58) ; fractionnement indépendant du lieu ; tâche située en plusieurs séances avec trajets ; tâche terminée : séances restantes annulées, jamais manquées (`test_decisions.py`, `test_domain_rules.py`, `test_engine.py`). |
 | B04 Université | Partiel | Les cours viennent des agendas de cours de Home Assistant (§6) : import, modifications, annulations, synchronisation `suspect` (agenda lu vide alors que des cours sont actifs), changement d'heure, éléments ignorés notifiés (`test_calendar_events.py`, `test_calendars.py`, `test_class_characterization.py`, `test_worker.py`). **Non vérifié en vrai** : un changement de salle ou d'heure d'un vrai cours (#38). |
-| B05 Études | Vérifié | Séances jusqu'à 120 min par défaut, sans séance minimale (#47), sans plafond quotidien ni nombre par matière ; deux séances de la même activité à moins de 60 min évitées (préférence) ; pause de 15 min ; dépassement limité à l'arrondi de la grille ; reste plus court qu'une séance minimale demandée ni placé ni signalé ; répartition régulière jusqu'à l'échéance ; aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`, `test_engine.py`). **Non vérifié en vrai** : découpage d'un vrai travail sans minimum (#47 ; une activité sans minimum montre `session_minutes: [1, 120]`). |
+| B05 Études | Vérifié | Séances de 30 à 120 min par défaut (#47), sans plafond quotidien ni nombre par matière ; deux séances de la même activité à moins de 60 min évitées (préférence) ; pause de 15 min ; dépassement limité à l'arrondi de la grille ; reste plus court qu'une séance minimale demandée ni placé ni signalé ; répartition régulière jusqu'à l'échéance ; aucune séance après une échéance (`test_scheduler.py`, `test_validate.py`, `test_engine.py`). **Non vérifié en vrai** : découpage d'un vrai travail en séances de 30 min au moins (#47 ; `session_minutes: [30, 120]` par défaut). |
 | B06 Sport | Partiel | Entraînements flexibles et compétitions fixes, en conversation (`create_event` avec `kind`) ou par un service de l'API (source et identifiant externe, élément protégé ⇒ proposition, ordre et jour conseillé, durée inconnue ⇒ à confirmer, relecture de ses seuls éléments ; #42 ; `test_services.py`, `test_review_gaps.py`, `test_coachbox_contract.py`). E-mails du coach lus par coachbox (dépôt séparé). coachbox réel contre Tempo vu en production en décembre (relevé du 21/12, mtx26/coachbox#4). |
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou pondérée, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée : ses jours seulement ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais, périmé, imprécis ; lieu prévu sans altérer le GPS ; origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés ; bâtiments publics chargés par le schéma `0037` (`test_persistence.py`) ; zones de Home Assistant liées aux lieux (`test_zones.py`, `test_transport_location.py`, `homeassistant/tests/test_zones.py`). |
@@ -2563,7 +2564,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 | B14 Notifications | Partiel | Rappel relatif qui suit sa cible, sans doublon ; une notification en direct par trajet, ouverte `departure_notice_minutes` (60) avant le départ (#6) ; « Tu vas au cours ? » avec des boutons qui répondent à Lia ; questions et problèmes par Lia (#36 ; `test_lia_inbox.py`, `homeassistant/tests/test_notify_bridge.py`) ; livraison aux téléphones choisis, demande de position au seul téléphone du tracker (#46). **Non vérifié en vrai** : avec la vraie boucle de Lia et son modèle, sur un vrai téléphone, et sur un vrai trajet (notification en direct, départ, à bord, fin, bus manqué : #46, #10, #4, #6). |
 | B15 Autonomie | Vérifié (hors ligne) | Jobs testés sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés par pas de 10 min, PostgreSQL réel, cours déplacé dans son agenda, panne de routage, travail déclaré chaque soir : jobs sains, rappels émis une fois par échéance, aucune séance sur un cours, croissance bornée, cycle le plus long sous `2 × WORKER_SOLVER_SECONDS` (`tests/integration/test_soak.py`). Durée réelle d'un cycle : à remesurer, jamais mesurée en temps réel sur le serveur (« Mesures de référence »). |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history` (catalogue ; `test_decisions.py`, `test_operations.py`, `test_catalog_characterization.py`). |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel ; migrations : schéma fusionné `0037`, puis `0038` à `0047`, montée et descente au-dessus de `0037`, migrations concurrentes (`tests/integration/test_persistence.py`) ; jetons distincts (`config.py`) ; pile Swarm `assistant` dans mtx26/infrastructure (`portainer/assistant/`), suivie par Git via Portainer ; images `tempo-backend` et `tempo-routing` testées sur `main`, puis promues `X.Y.Z` par l'étiquette `vX.Y.Z` (docs/releasing.md) ; `postgres:16.16-alpine3.24` épinglée ; intégration installée par HACS depuis ce dépôt. Sauvegarde et `restore_drill.sh` : dans mtx26/infrastructure (`portainer/assistant/backup/`), exercés le 01/12 contre une base jetable. **Non fait** : exercice de restauration sur le serveur de production (à vérifier dans mtx26/infrastructure). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel ; migrations : schéma fusionné `0037`, puis `0038` à `0048`, montée et descente au-dessus de `0037`, migrations concurrentes (`tests/integration/test_persistence.py`) ; jetons distincts (`config.py`) ; pile Swarm `assistant` dans mtx26/infrastructure (`portainer/assistant/`), suivie par Git via Portainer ; images `tempo-backend` et `tempo-routing` testées sur `main`, puis promues `X.Y.Z` par l'étiquette `vX.Y.Z` (docs/releasing.md) ; `postgres:16.16-alpine3.24` épinglée ; intégration installée par HACS depuis ce dépôt. Sauvegarde et `restore_drill.sh` : dans mtx26/infrastructure (`portainer/assistant/backup/`), exercés le 01/12 contre une base jetable. **Non fait** : exercice de restauration sur le serveur de production (à vérifier dans mtx26/infrastructure). |
 
 ### Limites et écarts connus
 
@@ -2724,7 +2725,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 
 - **Versions.** La version du code se lit dans `backend/pyproject.toml` et
   `custom_components/tempo/manifest.json`, celle en production dans mtx26/infrastructure
-  (`portainer/assistant/stack.yml`) ; dernière migration : `0047_daylight_with_the_plan`.
+  (`portainer/assistant/stack.yml`) ; dernière migration : `0048_half_hour_sessions`.
 - **CI.** Chaque release pose `X.Y.Z` et `latest` sur les images de `main` déjà testées
   (`.github/workflows/ci.yml`) ; Claude Code à la demande est présent
   (`.github/workflows/claude.yml`) ; la validation HACS ignore encore `topics`
@@ -2766,7 +2767,8 @@ vont dans son compte rendu ou sa pull request, pas ici. Les bancs sont décrits 
   solution à 30 et 20 s sur 56, tous de cette famille. À re-mesurer.
 - **Cycle du worker** (02/12/2026, endurance) : la preuve d'optimalité prend jusqu'à 11 s ; un
   cycle atteint 19 à 30 s quand le serveur est saturé par un autre calcul. À remesurer.
-- **Séances sans minimum (#47)** : mesures avant et après dans l'issue #47.
+- **Séances d'au moins 30 min (#47)** : mesures de l'ancien réglage dans l'issue #47 ; le
+  nouveau n'est pas mesuré au banc.
 
 ### À trancher par l'utilisateur
 

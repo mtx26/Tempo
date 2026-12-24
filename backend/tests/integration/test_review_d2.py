@@ -113,7 +113,7 @@ def test_an_update_applies_what_it_is_given(session: Session) -> None:
         splittable=True,
         deadline="2026-12-11",
     )["activity"]
-    assert task["session_minutes"] == [1, 120]  # no shortest session by default (issue #47)
+    assert task["session_minutes"] == [30, 120]  # half an hour at least by default (issue #47)
     bounded = ok(
         session,
         "create_event",

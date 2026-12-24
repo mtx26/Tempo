@@ -1142,8 +1142,11 @@ def _bounds(
         split = isinstance(body, EventIn) and body.kind == "study" and body.start is None
     if not split:
         return None, None
-    low = body.session_min_minutes or (row and row.session_min) or MIN_SESSION_MINUTES
     high = body.session_max_minutes or (row and row.session_max) or SESSION_MINUTES
+    # Not asked for: the default, or the longest session when that one is asked shorter.
+    low = body.session_min_minutes or (row and row.session_min) or min(MIN_SESSION_MINUTES, high)
+    if body.session_min_minutes is None:
+        low = min(low, high)
     if low > high:
         raise OpError("séance la plus courte plus longue que la plus longue")
     return low, high

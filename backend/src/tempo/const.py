@@ -62,10 +62,11 @@ SESSION_MINUTES = 120
 """Longest session of a split activity by default (study, splittable task), also the
 preferred one (shorter allowed when necessary): decision of the user (07/12), 90 before
 (migration 0037)."""
-MIN_SESSION_MINUTES = 1
-"""Shortest session of a split activity by default: none, the planning grid alone bounds it
-(decision of the user, 19/12 and 22/12, issue #47; 60 before, which left work shorter than an
-hour unplanned). One asked for is kept: a rest shorter than it is not planned."""
+MIN_SESSION_MINUTES = 30
+"""Shortest session of a split activity by default (user's decision of 24/12, issue #47: no
+quarter of an hour squeezed between two commitments when a deadline presses; none from 19/12
+to 24/12, 60 before). A rest shorter than the shortest session is not planned: the activity
+keeps showing it as left."""
 GRID_MINUTES = 15
 """Planning grid (default of the setting ``session_preferences.granularity_minutes``)."""
 BREAK_MINUTES = 15

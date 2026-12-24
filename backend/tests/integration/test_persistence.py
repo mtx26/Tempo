@@ -159,7 +159,7 @@ def test_study_task_defaults(session: Session) -> None:
     session.flush()
     session.refresh(task)
     # Sessions of up to 120 minutes by default, no shortest one (issue #47).
-    assert (task.status, task.session_min, task.session_max) == ("active", 1, 120)
+    assert (task.status, task.session_min, task.session_max) == ("active", 30, 120)
     assert task.created_at <= datetime.now(UTC) + timedelta(seconds=5)
 
 
