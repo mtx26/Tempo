@@ -100,6 +100,12 @@ class PreparedChanges(Strict):
 class ClarifyIn(PreparedChanges):
     question: str = Field(min_length=1)
     reason: ClarificationStatus = "clarification"
+    preview_now: bool = Field(
+        default=False,
+        description="True when the changes listed are complete and do not depend on the "
+        "answer: they are previewed at once and the question is asked beside the preview "
+        "(another part of the request waits for it). False: everything waits for the answer.",
+    )
 
 
 class ChangeEdit(Strict):
@@ -150,7 +156,8 @@ CONTROL_TOOLS: dict[str, tuple[type[Strict], str]] = {
         ClarifyIn,
         "Pause a new request for a clarification or because a required fact is missing. "
         "Include all known constraints and any complete operations not already called this turn. "
-        "No changes will be applied.",
+        "No changes will be applied. When only one part of the request needs the answer, set "
+        "preview_now: the complete changes are previewed at once, never held by the question.",
     ),
     "resume_request": (
         ResumeIn,
@@ -485,6 +492,12 @@ def ask(turn: Turn, arguments: dict[str, Any]) -> Reply:
     question = body.question
     if previous is not None and previous.kind == CONVERSATION_DRAFT_KIND:
         question = " ".join(dict.fromkeys([previous.details["question"], question]))
+    if body.preview_now and steps:  # what is complete never waits for the question (#71)
+        _rollback(turn)
+        turn.steps.clear()
+        shown = _rerun(turn, steps, kept_activities(turn.ctx, keep), keep, previous, numbered=False)
+        shown.text += f" Autre point, à préciser : {question}"
+        return shown
     reply = Reply("", turn.operations, status=body.reason)
     try:
         return _suspend(turn, reply, steps, keep, previous, question)
@@ -552,7 +565,7 @@ def _rerun(
     steps: list[dict[str, Any]],
     kept: list[dict[str, Any]],
     keep: list[str],
-    previous: ProposalRow,
+    previous: ProposalRow | None,
     *,
     numbered: bool = True,
 ) -> Reply:

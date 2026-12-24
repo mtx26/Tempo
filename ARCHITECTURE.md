@@ -422,6 +422,12 @@ Contrat (implémenté) :
   arguments (« arguments invalides : champ : message ») et les détails de `get_location`. Les
   raisons des alertes de départ écrites par Tempo sont en français ; la cause d'une panne ou
   d'un refus de MOTIS reste celle du client MOTIS.
+- Une question sur une partie d'une demande ne retient pas le reste (décision de
+  l'utilisateur du 24/12, issue #71) : avec `preview_now`, `clarify_request` prévisualise tout
+  de suite les changements complets que le modèle liste, et pose la question à côté de
+  l'aperçu (« Autre point, à préciser : … ») ; sans lui, tout attend la réponse, comme
+  ci-dessous. La question elle-même n'est pas gardée par Tempo dans ce cas : l'assistant la
+  repose s'il le faut.
 - `clarify_request` conserve dans la table `proposal` un `conversation_draft` en attente,
   avec les messages concernés, la question, les opérations ordonnées, leurs arguments, les
   activités à conserver et une échéance de 24 h après la dernière précision. L'API distingue

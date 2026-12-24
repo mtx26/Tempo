@@ -162,3 +162,31 @@ def test_a_request_resumed_compares_each_kept_activity_by_its_id(
     assert preview.status == "pending_confirmation" and preview.proposal_id, preview.text
     details = session.get_one(ProposalRow, uuid.UUID(preview.proposal_id)).details
     assert [a["id"] for a in details["kept_activities"]] == [str(race.id)]
+
+
+def test_what_is_complete_is_previewed_at_once_with_the_question(session: Session) -> None:
+    """User's decision of 24/12 (#71): a question about one part of a request no longer holds
+    the rest. The changes the model says complete are previewed at once, the question is asked
+    beside the preview, and the agreement applies them; without that word, the request waits
+    whole for its answer, as before."""
+    seed(session)
+    asked = "C'est quand ton examen de chimie ?"
+    reply = call(
+        session,
+        "ajoute deux heures de physique, et de la chimie pour l'examen",
+        "clarify_request",
+        {"question": asked, "changes": [_create()], "preview_now": True},
+    )
+    assert reply.status == "pending_confirmation" and reply.proposal_id, reply.text
+    assert reply.text.startswith("Aperçu à confirmer. Ajout de l'activité « Physique »")
+    assert reply.text.endswith(f"Autre point, à préciser : {asked}")
+    status, told = agree(session, reply.proposal_id)
+    assert status == "completed", told
+    assert session.scalars(select(ActivityRow).where(ActivityRow.title == "Physique")).one()
+    waiting = call(
+        session,
+        "et de l'anglais",
+        "clarify_request",
+        {"question": "Combien d'heures ?", "changes": [_create()]},
+    )
+    assert waiting.status == "clarification" and waiting.draft_id, waiting.text
