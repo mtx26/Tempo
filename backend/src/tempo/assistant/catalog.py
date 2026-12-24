@@ -1186,8 +1186,7 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     split; ``per``: a recurring goal (a series, one occurrence per period)."""
     if body.scheduling == "fixed" or body.all_day or body.rrule:
         raise OpError(
-            "l'étude et les tâches sont flexibles (pour une récurrence : un objectif par jour, "
-            "semaine ou mois)"
+            f"{FLEXIBLE_WORK} (pour une récurrence : un objectif par jour, semaine ou mois)"
         )
     today = ctx.now.astimezone(ctx.tz).date()
     if body.deadline is not None and body.deadline < today:

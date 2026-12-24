@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -2707,6 +2708,19 @@ def test_failed_job_is_recorded_separately(sessions: sessionmaker[Session]) -> N
         runs = {r.name: r for r in s.scalars(select(JobRunRow))}
     assert runs["series"].last_status == "error" and "boom" in (runs["series"].last_error or "")
     assert runs["replan"].last_status == "ok"
+
+
+def test_a_database_out_of_reach_when_asking_is_not_a_failed_job(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Else a daily job already done shows as failed until the next day (#75)."""
+
+    def unreachable() -> bool:
+        raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    assert run_job(sessions, "retention", lambda: None, due=unreachable) is False
+    with sessions() as s:
+        assert list(s.scalars(select(JobRunRow))) == []
 
 
 def test_retention_purges_only_old_data(sessions: sessionmaker[Session]) -> None:

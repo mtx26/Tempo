@@ -2439,3 +2439,12 @@ def test_a_cancelled_activity_or_reported_work_is_not_reported_again(session: Se
     assert err(
         session, "report_activity", activity_id=task["activity"]["id"], outcome="missed"
     ) == ("activité déjà terminée : pour corriger le travail fait, déclarez-le en minutes")
+
+
+def test_fixed_study_is_refused_with_the_way_to_give_it_a_time(session: Session) -> None:
+    """Refused as fixed, study is held at a time by ``start`` alone (#74)."""
+    study: dict[str, Any] = {"kind": "study", "duration_minutes": 60, "splittable": False}
+    refused = err(session, "create_event", **study, scheduling="fixed", start="2026-12-08T10:00")
+    assert "une heure donnée (start) les tient à cette heure" in refused
+    held = ok(session, "create_event", **study, start="2026-12-08T10:00")["activity"]
+    assert held["kind"] == "study" and held["scheduling"] == "flexible"
