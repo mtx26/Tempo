@@ -1397,8 +1397,8 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     action = "restauration de l'activité" if result.get("restored") else CATALOG[name].label
     if label:
         action += f" « {label} »"
-    if "condition" in result:
-        action += f" : {_condition(result['condition'], session)}"
+    if condition := result.get("condition") or result.get("removed"):  # set, or deleted
+        action += f" : {_condition(condition, session)}"
     if entity.get("message"):  # a reminder: what it says, and when (#67)
         action += f" « {entity['message']} »"
         if at := entity.get("at"):

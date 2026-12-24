@@ -262,7 +262,7 @@ def test_a_condition_is_added_replaced_then_deleted(session: Session) -> None:
     )["condition"]
     assert (softer["id"], softer["strict"], softer["weight"]) == (identifier, False, 15_000)
     deleted = ok(session, "delete_condition", id=identifier)
-    assert deleted == {"deleted": identifier}
+    assert deleted["deleted"] == identifier and deleted["removed"]["id"] == identifier
     assert identifier not in {c["id"] for c in ok(session, "get_rules")["conditions"]}
     assert err(session, "delete_condition", id=identifier) == "condition introuvable"
     assert err(session, "delete_condition", id="bientôt") == "condition introuvable : bientôt"

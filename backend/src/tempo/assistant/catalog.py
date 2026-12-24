@@ -2662,7 +2662,7 @@ def delete_condition(ctx: OpContext, body: ConditionIdIn) -> dict[str, Any]:
         ctx.session.get_one(ActivityRow, row.activity_id).user_modified = True
     shown = condition_out(row)  # which one: a preview names it
     ctx.session.delete(row)
-    return {"deleted": str(row.id), "condition": shown}
+    return {"deleted": str(row.id), "removed": shown}
 
 
 class IdIn(Strict):
