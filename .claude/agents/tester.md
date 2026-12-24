@@ -26,7 +26,7 @@ qu'on le touche et les résultats tels qu'observés.
   planification), cas d'échec et messages compris. Ils passent sur le code actuel avant toute
   modification. Réutilise les fixtures existantes (`backend/tests/fixtures`,
   `backend/tests/integration`).
-- Contrôles : ceux d'AGENTS.md §Validation. Sans `TEMPO_TEST_DATABASE_URL`, les tests
+- Contrôles : ceux d'AGENTS.md, « Changing code ». Sans `TEMPO_TEST_DATABASE_URL`, les tests
   d'intégration sont ignorés : dis-le et indique la commande de docs/development.md qui démarre
   PostgreSQL.
 - Scénarios adverses : données manquantes, fuseaux et changements d'heure, conflits, pannes
