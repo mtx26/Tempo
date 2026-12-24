@@ -1790,7 +1790,12 @@ dernière avant et la première après, avec l'avance et le retard à y rentrer 
 chevauchement exact de chaque plage du jour, par un minimum), vérifiée égale à
 `condition_cost` par un test paramétré. Le démarrage glouton place d'abord les familles là où
 aucune de leurs conditions souples ne coûte (séances coupées par `split`), et ses indications couvrent les variables de ces formes
-linéaires (`_Builder.hinters`) : le départ est une solution complète.
+linéaires (`_Builder.hinters`) : le départ est une solution complète. Il reprend le plan
+publié : les séances qui se suivent sans pause (la pause est une préférence) et plusieurs
+activités avec trajets entre deux mêmes engagements fixes, chaînées dans l'ordre de leurs
+débuts (retour à la base entre deux jours). Un plan recalculé sans changement est ainsi
+retrouvé même quand le temps de calcul manque (issue #65 ; mesuré à 90 h de charge : 2, 0, 6,
+7, 2 séances déplacées sur cinq recalculs, contre 21, 24, 17, 27, 34).
 
 La part quotidienne régulière vaut le travail restant divisé par les jours utiles avant
 l'échéance, au moins une séance de la durée maximale (120 min par défaut).
@@ -2259,7 +2264,12 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   `motis._refreshed`). Seul un aller a une marge d'arrivée : le bloc d'un retour finit à son
   arrivée (`planner.back`). Un retour est compromis par une suppression ou une correspondance
   cassée, jamais par son retard (décisions de l'utilisateur du 19/12 après la revue et du
-  22/12). Le trajet suivi est celui que choisit le contrôle de départ (le premier
+  22/12). L'avis « Trajet compromis » se ferme quand MOTIS a de nouveau le trajet en service,
+  et les avis d'un itinéraire qui n'est plus publié se ferment à la publication ; la mémoire
+  de l'itinéraire compromis reste (il n'est pas dit ni republié une seconde fois). Un trajet
+  publié sans itinéraire (aucun ne roulait au calcul) pour lequel le contrôle de départ en
+  trouve un demande un nouveau plan, une fois par état du trajet (essai du 24/12 avec le
+  temps réel simulé du banc, `deploy/field-bench`). Le trajet suivi est celui que choisit le contrôle de départ (le premier
   aller qui part dans les `DEPARTURE_LOOKAHEAD`, `trip_tracking._followed`, une seule sélection pour
   les deux) : le rafraîchissement met à jour ses heures et son quai (« nouveau quai »), mais
   son retard et sa correspondance ratée restent au seul contrôle de départ (règle du 15/12 :
@@ -2304,7 +2314,10 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   retard ou impossible et le téléphone est encore au départ du trajet (`location.is_at`, la
   règle « au départ » du bus prévu ; le cours au début où
   l'utilisateur le rejoint, arrivée déclarée comprise ; jamais tant que le bus prévu part
-  encore, même en retard, issue #5) : « Tu n'es pas parti.
+  encore, même en retard, issue #5 ; seulement une fois l'heure de départ prévue passée :
+  avant elle, ou sans trajet prévu, « tu n'es pas parti » serait faux, une course annulée ou
+  en retard mettant le trajet en retard alors qu'il est encore temps de partir, essai du
+  24/12) : « Tu n'es pas parti.
   Tu vas au cours ? ». Titre : le cours et son heure (« Analyse à 14h00 »). Elle passe par
   Lia (ci-dessus) : « J'y vais » ne change rien (décision de l'utilisateur du 19/12, issue #7),
   « Je n'y vais pas » déclare l'absence (`set_class_attendance`), appliqués sans le modèle ;

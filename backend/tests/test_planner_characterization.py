@@ -613,6 +613,7 @@ def test_the_start_keeps_every_published_training_between_two_commitments(
         for name, start in published.items()
     ]
     hinted: dict[str, datetime | None] = {}
+    feasible: list[bool] = []
     warm = _Builder.warm_start
 
     def spied(self: _Builder) -> None:
@@ -623,6 +624,10 @@ def test_the_start_keeps_every_published_training_between_two_commitments(
             present = values.get(act.present.index)
             start = self.clock.to_datetime(act.starts[values[act.index.index]]) if present else None
             hinted[act.item.demand.id] = start
+        checker = cp_model.CpSolver()  # the start is a plan the model accepts, ways included
+        checker.parameters.fix_variables_to_their_hinted_value = True
+        checker.parameters.max_time_in_seconds = 20
+        feasible.append(checker.solve(self.model) in (cp_model.OPTIMAL, cp_model.FEASIBLE))
 
     monkeypatch.setattr(_Builder, "warm_start", spied)
     plan(
@@ -635,3 +640,4 @@ def test_the_start_keeps_every_published_training_between_two_commitments(
         FakeRouting(),
     )
     assert hinted == published
+    assert feasible == [True]

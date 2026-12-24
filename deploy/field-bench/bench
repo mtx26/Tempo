@@ -53,6 +53,8 @@ def call(method: str, path: str, body: Any = None) -> Any:
             text = response.read().decode()
     except urllib.error.HTTPError as error:
         sys.exit(f"{method} {path}: HTTP {error.code} {error.read().decode()[:400]}")
+    except OSError as error:
+        sys.exit(f"{method} {path}: the bench does not answer ({error}); is it up?")
     return json.loads(text) if text else None
 
 
@@ -114,6 +116,7 @@ def up(_: argparse.Namespace) -> None:
 
 
 def down(_: argparse.Namespace) -> None:
+    init()  # the files Compose reads, when the bench never ran
     compose("down", "-v")
     CLOCK.write_text("+0s\n")
     RULES.write_text("[]\n")
@@ -231,7 +234,9 @@ def realtime(args: argparse.Namespace) -> None:
             if args.command == "cancel"
             else {"line": args.line, "delay": args.minutes}
         )
-    RULES.write_text(json.dumps(rules) + "\n")
+    fresh = RULES.with_suffix(".new")  # replaced at once: the proxy never reads half a file
+    fresh.write_text(json.dumps(rules) + "\n")
+    fresh.replace(RULES)
     print("real time:", rules or "every ride on time")
 
 

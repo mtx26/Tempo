@@ -67,6 +67,8 @@ def move(leg: dict[str, Any], by: timedelta) -> None:
 def apply(itinerary: dict[str, Any], known: list[dict[str, Any]]) -> bool:
     """The rules on one itinerary. False when a change no longer holds (a leg starts before the
     one before it ends) or a ride is cancelled: such a journey is not proposed."""
+    if not itinerary.get("legs"):
+        return True
     cancelled, late = False, timedelta()
     for leg in itinerary["legs"]:
         if leg["mode"] in STREET:  # walked once the ride before it has arrived
@@ -81,7 +83,8 @@ def apply(itinerary: dict[str, Any], known: list[dict[str, Any]]) -> bool:
         move(leg, late)
         leg["realTime"] = True
     legs = itinerary["legs"]
-    if len(legs) > 1 and legs[0]["mode"] in STREET and legs[1].get("realTime"):
+    running = len(legs) > 1 and legs[1].get("realTime") and not legs[1].get("cancelled")
+    if running and legs[0]["mode"] in STREET:
         # The walk to a ride running late leaves later too: the user is told when to leave.
         move(legs[0], when(legs[1]["startTime"]) - when(legs[0]["endTime"]))
     itinerary["startTime"], itinerary["endTime"] = legs[0]["startTime"], legs[-1]["endTime"]
@@ -123,6 +126,8 @@ class Proxy(BaseHTTPRequestHandler):
                 )
         except HTTPError as error:
             status, kind, body = error.code, error.headers.get("Content-Type"), error.read()
+        except OSError as error:  # MOTIS not reachable: said so, as a gateway does
+            status, kind, body = 502, "text/plain", str(error).encode()
         if status == 200:
             body = rewrite(self.path, body)
         self.send_response(status)

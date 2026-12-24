@@ -1378,7 +1378,7 @@ def publish(
         conflicts = _publish_conflicts(session, computed["conflicts"])
         resolve_absent(session, ("fixed_conflict", "race_conflict"), conflicts, now)
         _publish_notices(session, computed["notices"], now)
-        # The news of a journey no longer published say nothing more (« Trajet compromis »).
+        # A journey no longer published: its news (« Trajet compromis », a new platform) are closed.
         kept = {
             f"transport:{digest(trip['journey']['itinerary_id'])}:"
             for trip in computed["journeys"]

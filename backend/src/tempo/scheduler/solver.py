@@ -1522,8 +1522,17 @@ class _Builder:
             steps: list[Step] = [gap, *(act.item.ref for act, _ in chain), gap + 1]
             ways: list[_Way] = []
             taken = [(act.starts[k], act.starts[k] + act.item.minutes) for act, k in chain]
-            for arc in itertools.pairwise(steps):
-                for way in by_arc.get(arc, []):
+            days = [gap, *(act.days[k] for act, k in chain), gap]
+            for arc, nights in zip(
+                itertools.pairwise(steps), itertools.pairwise(days), strict=True
+            ):
+                # Between two activities of different days the user goes back to the base for
+                # the night: the ways with a stop there first (the model forbids the direct one).
+                between = isinstance(arc[0], str) and isinstance(arc[1], str)
+                found = by_arc.get(arc, [])
+                if between and nights[0] != nights[1]:
+                    found = sorted(found, key=lambda w: -len(w.parts))
+                for way in found:
                     parts = [p[0 if a is None else at[id(a)]] for a, p in way.parts]
                     if all(part is not None for part in parts):
                         ways.append(way)
@@ -1577,7 +1586,7 @@ class _Builder:
             chains[gap], routes[gap] = chain, found
             if demand.training:
                 trained[act.days[k]] = demand.id
-        held = busy
+        held = list(busy)
         for gap in range(n):
             if gap not in chains:
                 model.add_hint(self.circuit[gap], 1)

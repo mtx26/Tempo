@@ -44,7 +44,6 @@ from tempo.db.store import (
     place_directory,
     replan_request,
     request_replan,
-    resolve_absent,
     set_setting,
     trip_conditions,
 )
@@ -159,8 +158,18 @@ def refresh_travel(sessions: Sessions, fetch: Callable[[str], Journey], now: dat
             row.observed = {**(row.observed or {}), **patch}
             recorded += 1
             if patch["refresh_status"] == "checked":  # running again: no longer said compromised
-                key = f"transport:{digest(trip['itinerary_id'])}:{digest(COMPROMISED)}"
-                resolve_absent(session, ("transport",), set(), now, key)
+                for told in session.scalars(
+                    select(NotificationRow).where(
+                        NotificationRow.kind == "transport",
+                        NotificationRow.resolved_at.is_(None),
+                        NotificationRow.dedupe_key.startswith(
+                            f"transport:{digest(trip['itinerary_id'])}:", autoescape=True
+                        ),
+                        NotificationRow.message.contains(COMPROMISED, autoescape=True),
+                    )
+                ):
+                    told.resolved_at = now
+                    told.acknowledged_at = told.acknowledged_at or now
             if messages:
                 message = "\n".join(dict.fromkeys(messages))
                 notify(

@@ -3109,9 +3109,11 @@ def test_a_journey_found_again_for_a_trip_planned_without_one_asks_for_a_new_pla
     with sessions() as s:
         asked = replan_request(s)
         assert asked is not None
+    with sessions.begin() as s:
+        acknowledge_replan(s, asked)  # as a plan published meanwhile does
     departure_job(sessions, FakeRouting(), before + timedelta(minutes=1), TZ)
     with sessions() as s:
-        assert replan_request(s) == asked  # said once for this state of the trip
+        assert replan_request(s) is None  # said once for this state of the trip
 
 
 def test_late_before_the_planned_departure_asks_nothing(sessions: sessionmaker[Session]) -> None:
