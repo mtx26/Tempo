@@ -568,10 +568,15 @@ def proposal_revision(session: Session, kind: str, details: dict[str, Any]) -> s
     leaves out real time: the plans published and the re-plan requested for it alone
     (``real_time_plans``, user's decision of 19/12, issue #2)."""
     if kind == "plan_changes":
+        # The change of the inputs counted last: the re-plan it asks for while it waits, then
+        # the same once a plan has answered it (a service's change the preview already counts,
+        # published by the worker before the agreement, changes nothing for it: #68).
         version, _ = real_time_plans(session)
         state = replan_state(session)
-        request = None if _real_time(state.reasons) else state.revision
-        return digest(f"{version.id if version else ''}|{None if request is None else request.hex}")
+        if state.revision is not None and not _real_time(state.reasons):
+            return digest(str(state.revision))
+        answered = None if version is None else version.summary.get("request")
+        return digest(str(answered or (version.id if version else "")))
     if "activity_id" not in details:
         return None
     act = session.get(ActivityRow, uuid.UUID(details["activity_id"]))

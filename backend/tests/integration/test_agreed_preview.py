@@ -325,6 +325,28 @@ def test_a_change_of_the_inputs_meanwhile_still_makes_the_preview_obsolete(
     assert agree(session, proposal) == ("obsolete", OBSOLETE)
 
 
+def test_a_change_already_waiting_at_the_preview_never_makes_it_obsolete(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #68: a service's change waits for its re-plan when the preview is prepared, so
+    the preview counts it; the worker publishes that re-plan before the agreement. Nothing
+    changed that the preview did not see: the agreement holds. A change made after it still
+    makes it obsolete."""
+    planned(session)
+    request_replan(session, NOW, "operation")  # a service's change, not planned yet
+    proposal, _, _ = preview(session, [{"name": "create_event", "arguments": STUDY}])
+    replan(session, FakeRouting(), NOW, TZ, reason="requested")  # the worker's
+    assert replan_state(session).revision is None
+    monkeypatch.setattr("tempo.planning.service.plan", no_calculation)
+    status, told = agree(session, proposal)
+    assert status == "completed", told
+    monkeypatch.undo()
+    again, _, _ = preview(session, [{"name": "create_event", "arguments": STUDY | {"title": "B"}}])
+    request_replan(session, NOW, "operation")
+    replan(session, FakeRouting(), NOW, TZ, reason="requested")
+    assert agree(session, again) == ("obsolete", OBSOLETE)
+
+
 def test_an_older_preview_is_refused_then_the_request_is_made_again(session: Session) -> None:
     """A preview saved before its plan was kept with it (before #2) cannot be published as it
     is: refused as obsolete, nothing applied; the request made again is agreed."""
