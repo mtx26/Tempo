@@ -835,10 +835,19 @@ def decide_request(ctx: OpContext, row: ProposalRow, body: DecideIn) -> tuple[De
     return "rejected", f"Refusé : {subject}."
 
 
+def change_names() -> list[str]:
+    """The catalogue operations a request can hold (a re-plan is its option, not a step)."""
+    return sorted(
+        name for name, op in CATALOG.items() if op.mutates and op.tool and name != "plan_now"
+    )
+
+
 def _step(name: str, arguments: dict[str, Any], ids: list[str]) -> dict[str, Any]:
     """A step of a request, checked against the model's tools (a re-plan is not a step)."""
-    op = CATALOG.get(name)
-    if op is None or not op.mutates or not op.tool or name == "plan_now":
+    if name not in CATALOG:
+        raise OpError(f"opération inconnue : {name} (changements : {', '.join(change_names())})")
+    op = CATALOG[name]
+    if name not in change_names():
         raise OpError(
             "étape impossible dans une demande : une consultation ou un recalcul n'en est pas une"
         )

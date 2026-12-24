@@ -101,6 +101,22 @@ def test_claude_reads_tempo_through_mcp(server: str) -> None:
             assert [(t.name, t.description, t.input_schema) for t in served] == [
                 (op["name"], op["description"], op["input_schema"]) for op in reads
             ]
+            # The changes of a request, each with the arguments of its operation (#74).
+            (propose,) = (t for t in tools if t.name == "propose_changes")
+            offered = {
+                change["properties"]["name"]["const"]: change["properties"]["arguments"]
+                for change in propose.input_schema["$defs"]["Change"]["oneOf"]
+            }
+            changes = {op["name"] for op in published if op["mutates"]} - {"plan_now"}
+            assert set(offered) == changes
+            create = next(op for op in published if op["name"] == "create_event")["input_schema"]
+            assert offered["create_event"]["properties"] == create["properties"]
+            guessed = await client.call_tool(
+                "propose_changes", {"changes": [{"name": "add_study", "arguments": {}}]}
+            )
+            assert guessed.is_error
+            assert "opération inconnue : add_study" in guessed.content[0].text  # type: ignore[union-attr]
+            assert "create_event" in guessed.content[0].text  # type: ignore[union-attr]
             listed = await client.call_tool("list_places", {})
             assert not listed.is_error
             assert listed.structured_content == places

@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from psycopg.errors import ForeignKeyViolation
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from tempo.const import (
@@ -118,8 +118,14 @@ def run_job(
     started = datetime.now(UTC)
     error = None
     try:
+        # A database out of reach while asking is not a failure of the job: recorded, it
+        # would stay on a daily job already done until the next day (#75).
         if due is not None and not due():
             return False
+    except OperationalError as exc:
+        logger.warning("job %s not checked: %s", name, exc)
+        return False
+    try:
         result = job()
         if records_success:
             return result is not None

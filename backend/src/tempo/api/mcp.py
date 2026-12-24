@@ -24,7 +24,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.types import Receive, Scope, Send
 
 from tempo import __version__
-from tempo.application.requests import DecideIn, ProposeIn, active_requests, confirm, prepare
+from tempo.application.requests import (
+    DecideIn,
+    ProposeIn,
+    active_requests,
+    change_names,
+    confirm,
+    prepare,
+)
 from tempo.assistant.catalog import (
     CATALOG,
     OpContext,
@@ -83,10 +90,37 @@ REQUEST_TOOLS: dict[str, tuple[type[Strict], str]] = {
 }
 
 
+def _propose_schema() -> dict[str, Any]:
+    """``ProposeIn`` with each change spelled out. Claude gets no tool per change (nothing is
+    applied directly), so their names and arguments are given here, or it guesses them (#74)."""
+    schema = ProposeIn.model_json_schema()
+    tools = {tool["name"]: tool for tool in tool_definitions()}
+    changes = []
+    for name in change_names():
+        arguments = dict(tools[name]["input_schema"])
+        schema["$defs"].update(arguments.pop("$defs", {}))
+        changes.append(
+            {
+                "type": "object",
+                "description": tools[name]["description"],
+                "properties": {"name": {"const": name}, "arguments": arguments},
+                "required": ["name", "arguments"],
+                "additionalProperties": False,
+            }
+        )
+    schema["$defs"]["Change"] = {"oneOf": changes}
+    return schema
+
+
 def _served() -> list[dict[str, Any]]:
     reads = [tool for tool in tool_definitions() if not CATALOG[tool["name"]].mutates]
+    schemas = {"propose_changes": _propose_schema()}
     requests = [
-        {"name": name, "description": text, "input_schema": model.model_json_schema()}
+        {
+            "name": name,
+            "description": text,
+            "input_schema": schemas.get(name) or model.model_json_schema(),
+        }
         for name, (model, text) in REQUEST_TOOLS.items()
     ]
     return sorted(reads + requests, key=lambda tool: tool["name"])

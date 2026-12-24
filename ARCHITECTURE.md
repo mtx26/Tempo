@@ -279,7 +279,8 @@ Restent à faire, par les étapes du §13 :
   descriptions, schémas et résultats ; erreur métier = résultat `isError` avec le message),
   acteur `claude`. Les opérations de lecture (`mutates=False`) sont servies telles quelles ;
   aucune opération de modification ne l'est (décisions de l'utilisateur du 08/12). Claude
-  prépare une demande par `propose_changes` (étapes `{name, arguments}` et, s'il est demandé, un
+  prépare une demande par `propose_changes` (étapes `{name, arguments}`, dont le schéma donne chaque
+  opération de modification avec ses arguments, ceux du catalogue (`_propose_schema`, #74), et, s'il est demandé, un
   recalcul ; Claude ne transmet pas d'activités à conserver, carte du 08/12), exécutée comme un tour
   de Lia sans modèle (`application/requests.py` `prepare` : `stage`, puis `finish` avec
   `preview`, aperçu, retour arrière ; un recalcul local seul est aussi prévisualisé) et rangée dans son propre fil (`user_id` « claude », un seul fil pour toutes
@@ -329,7 +330,7 @@ supplémentaire.
 | `scheduler/` | **Un seul** modèle CP-SAT pour l'étude et toutes les activités flexibles (`solver.py`, types `model.py`), validateur indépendant (`validate.py`) appliqué au plan final. |
 | `transport/` | `itinerary.py` : **service d'itinéraire unique** (bornes, objectif, critères, une ou deux requêtes MOTIS sans pagination, alternatives, cache par exécution) utilisé par la recherche, les trajets du planning et le contrôle de départ, et par la lecture des profils de trajet (même acceptation, même classement) ; `location.py` : modèle de présence unique (position réelle, lieux de base avec changement après le dernier cours et contrôle du pavage, lieux prévus, base à un instant) ; client MOTIS, trajets obligatoires (`travel.py`), contrôle de départ, relais GTFS-RT, flux belges, mise à jour des données de routage. |
 | `sync/` | Agendas importés de Home Assistant (`ics.py` : leurs événements en occurrences fixes ; `ics_repository.py` : rapprochement et enregistrement). Les e-mails du coach ne passent plus par Tempo (coachbox, §6). |
-| `worker/` | Boucle de jobs avec état dans `job_run` : séries, profils de trajet, replanification, rappels, contrôle de départ (`trip_tracking`), rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. |
+| `worker/` | Boucle de jobs avec état dans `job_run` : séries, profils de trajet, replanification, rappels, contrôle de départ (`trip_tracking`), rétention. Chaque purge enregistre son propre dernier succès dans la transaction de suppression. Une base injoignable au moment de demander si un job est dû n'est pas un échec de ce job (#75). |
 | `custom_components/tempo` (racine du dépôt) | Intégration HACS, à la racine comme HACS l'exige ; son projet de développement (tests, `pyproject.toml`, `uv.lock`) est dans `homeassistant/`. Jusqu'à 0.10.0 : dépôt séparé `tempo-homeassistant`. |
 
 ## 4. Conversation et contrat d'opérations
