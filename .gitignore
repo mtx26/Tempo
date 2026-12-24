@@ -32,3 +32,6 @@ prompt/
 # Superpowers working files and project-local worktrees
 .superpowers/
 .worktrees/
+
+# Local, short, what remains to do to resume (AGENTS.md)
+HANDOFF.md

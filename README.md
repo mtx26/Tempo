@@ -86,7 +86,7 @@ Tempo shows each change as a preview and applies it only when you
 | Develop | Play whole days on a simulated clock with fictional data | [docs/field-bench.md](docs/field-bench.md) |
 | Develop | Trip chain fuzz and planner replay bench | [docs/benchmarks.md](docs/benchmarks.md) |
 | Develop | Releasing a version | [docs/releasing.md](docs/releasing.md) |
-| Develop | Development rules, in French | [AGENTS.md](AGENTS.md) |
+| Develop | Development rules | [AGENTS.md](AGENTS.md) |
 | Understand | Components, interactions and core rules | [docs/how-it-works.md](docs/how-it-works.md) |
 | Understand | Software model: architecture, classes, behaviour and data, in UML | [docs/model/](docs/model/README.md) |
 | Understand | Routing: MOTIS, real-time relay, itinerary search | [docs/routing.md](docs/routing.md) |
