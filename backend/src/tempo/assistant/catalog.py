@@ -432,7 +432,8 @@ KINDS = Literal["study", "task", "personal", "training", "race"]
 WORK_UNTIL = (
     "End of its window. Study and tasks: a deadline with its time, instead of deadline. Revision "
     "for an examination of the schedule ends when that examination starts (user's decision of "
-    "23/12, #69): give its start here, unless the user gives another deadline."
+    "23/12, #69): look the examination up in the schedule (get_schedule) before asking for its "
+    "date, and give its start here, unless the user gives another deadline."
 )
 
 
