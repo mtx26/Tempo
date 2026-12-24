@@ -425,7 +425,8 @@ Contrat (implémenté) :
 - Une question sur une partie d'une demande ne retient pas le reste (décision de
   l'utilisateur du 24/12, issue #71) : avec `preview_now`, `clarify_request` prévisualise tout
   de suite les changements complets que le modèle liste, et pose la question à côté de
-  l'aperçu (« Autre point, à préciser : … ») ; sans lui, tout attend la réponse, comme
+  l'aperçu (« Autre point, à préciser : … ») ; sans lui, ou si un brouillon attend déjà
+  dans le fil (ses changements dépendent de sa réponse), tout attend la réponse, comme
   ci-dessous. La question elle-même n'est pas gardée par Tempo dans ce cas : l'assistant la
   repose s'il le faut.
 - `clarify_request` conserve dans la table `proposal` un `conversation_draft` en attente,
@@ -683,7 +684,8 @@ Règles du modèle :
   séances : un seul bloc de toute sa durée, ou découpée en séances de `session_min` à
   `session_max` minutes (étude et tâches fractionnables : par défaut de 30 à 120,
   `MIN_SESSION_MINUTES` = 30 : décision de l'utilisateur du 24/12, issue #47 ; un reste plus
-  court n'est pas planifié, l'activité le montre comme restant) pour sa durée
+  court n'est pas planifié, l'activité le montre comme restant ; une séance la plus longue
+  demandée plus courte que la plus courte en vigueur abaisse celle-ci aussi) pour sa durée
   totale (`duration_minutes`, NULL : à confirmer, conservée mais non planifiée). Ses séances
   sont des lignes `plan_item` écrites par la publication, `ActivityRow.place` (heure donnée
   par `create_event` ou `update_event` à une activité d'un seul bloc, de toute catégorie,
