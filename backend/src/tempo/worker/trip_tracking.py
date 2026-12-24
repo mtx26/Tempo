@@ -676,9 +676,11 @@ def _check_and_tell(session: Session, routing: RoutingProvider, round_: _Round) 
         and round_.fresh is not None
         and round_.at_origin
         and held is None
-        # Not before the planned departure: « tu n'es pas parti » would be false (a ride
-        # cancelled or late makes the trip late while the user is still in time to leave).
-        and (trip.departure is None or utc(now) >= utc(trip.departure))
+        # Only once a planned departure has passed: before it, or without one (no journey
+        # when the plan was computed), « tu n'es pas parti » would be false: a ride cancelled
+        # or late makes the trip late while the user is still in time to leave.
+        and trip.departure is not None
+        and utc(now) >= utc(trip.departure)
     ):
         _ask_if_not_leaving(session, trip, round_.identity, now, round_.tz)
     notify_trip(session, round_.identity, _notice(session, round_, advice), now, trip.event_start)
