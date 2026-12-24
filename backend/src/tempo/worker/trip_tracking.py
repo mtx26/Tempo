@@ -44,6 +44,7 @@ from tempo.db.store import (
     place_directory,
     replan_request,
     request_replan,
+    resolve_absent,
     set_setting,
     trip_conditions,
 )
@@ -119,6 +120,9 @@ HELD_STATUSES = REPLAN_STATUSES - {DepartureStatus.LEAVE_EARLIER}
 """No journey from the phone keeps the margin: said only once the planned ride is missed
 (``planned_ride``)."""
 
+COMPROMISED = "Trajet compromis. Tempo vérifie les alternatives."
+"""What the user is told of a compromised journey, until it runs again or is planned anew."""
+
 Vehicles = Callable[[Coordinates, datetime, float, timedelta], tuple[Vehicle, ...]]
 """The vehicles near a point at a time (``MotisClient.vehicles``)."""
 
@@ -154,6 +158,9 @@ def refresh_travel(sessions: Sessions, fetch: Callable[[str], Journey], now: dat
                 continue
             row.observed = {**(row.observed or {}), **patch}
             recorded += 1
+            if patch["refresh_status"] == "checked":  # running again: no longer said compromised
+                key = f"transport:{digest(trip['itinerary_id'])}:{digest(COMPROMISED)}"
+                resolve_absent(session, ("transport",), set(), now, key)
             if messages:
                 message = "\n".join(dict.fromkeys(messages))
                 notify(
@@ -252,7 +259,7 @@ def _compromised(
     ``service._write_journey``)."""
     newly = trip.get("compromised") != trip["itinerary_id"]
     patch.update(refresh_status="disrupted", compromised=trip["itinerary_id"])
-    told = ["Trajet compromis. Tempo vérifie les alternatives."] if newly else []
+    told = [COMPROMISED] if newly else []
     return patch, messages + told, newly
 
 
@@ -651,7 +658,15 @@ def _check_and_tell(session: Session, routing: RoutingProvider, round_: _Round) 
     trip, now = round_.trip, round_.now
     advice, held = _check(session, routing, round_)
     state = _check_state(trip, now, advice)
-    if _replans(round_, advice, held, state) and replan_request(session) is None:
+    # The plan has no journey for this trip (none ran when it was computed) and one is found
+    # now: planned again, said once per state of the trip.
+    found = (
+        trip.departure is None
+        and advice.journey is not None
+        and (round_.previous.get("event_start"), round_.previous.get("status"))
+        != (state["event_start"], state["status"])
+    )
+    if (found or _replans(round_, advice, held, state)) and replan_request(session) is None:
         request_replan(session, now, "departure")
     set_setting(session, "departure_check", state)
     # Late because the planned bus itself is: no question while it is still to come
@@ -661,6 +676,9 @@ def _check_and_tell(session: Session, routing: RoutingProvider, round_: _Round) 
         and round_.fresh is not None
         and round_.at_origin
         and held is None
+        # Not before the planned departure: « tu n'es pas parti » would be false (a ride
+        # cancelled or late makes the trip late while the user is still in time to leave).
+        and (trip.departure is None or utc(now) >= utc(trip.departure))
     ):
         _ask_if_not_leaving(session, trip, round_.identity, now, round_.tz)
     notify_trip(session, round_.identity, _notice(session, round_, advice), now, trip.event_start)

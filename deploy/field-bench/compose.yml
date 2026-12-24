@@ -24,16 +24,22 @@ services:
   api:
     <<: *backend
     command: ["python", "-m", "tempo.api"]
-    environment: {TEMPO_MOTIS_URL: "http://routing:8080"}
+    environment: {TEMPO_MOTIS_URL: "http://realtime:8080"}
     secrets: [tempo_database_url, tempo_ha_token]
     ports: ["127.0.0.1:${BENCH_API_PORT:-28000}:8000"]
     depends_on: {migrate: {condition: service_completed_successfully}}
   worker:
     <<: *backend
     command: ["python", "-m", "tempo.worker"]
-    environment: {TEMPO_MOTIS_URL: "http://routing:8080"}
+    environment: {TEMPO_MOTIS_URL: "http://realtime:8080"}
     secrets: [tempo_database_url]
     depends_on: {migrate: {condition: service_completed_successfully}}
+  realtime:
+    # Delays and cancels rides in MOTIS's answers (`bench delay`, `bench cancel`).
+    <<: *backend
+    entrypoint: ["python", "/realtime_proxy.py"]
+    volumes: ["./realtime_proxy.py:/realtime_proxy.py:ro", "./realtime:/realtime:ro"]
+    depends_on: [routing]
   routing:
     # Read-only on an imported graph (docs/local-stack.md, "Local MOTIS"): never re-imported here.
     image: "${BENCH_ROUTING_IMAGE:-tempo-routing:v2.11.4}"

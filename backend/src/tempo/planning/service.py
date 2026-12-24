@@ -1378,6 +1378,20 @@ def publish(
         conflicts = _publish_conflicts(session, computed["conflicts"])
         resolve_absent(session, ("fixed_conflict", "race_conflict"), conflicts, now)
         _publish_notices(session, computed["notices"], now)
+        # The news of a journey no longer published say nothing more (« Trajet compromis »).
+        kept = {
+            f"transport:{digest(trip['journey']['itinerary_id'])}:"
+            for trip in computed["journeys"]
+            if trip["journey"].get("itinerary_id")
+        }
+        for row in session.scalars(
+            select(NotificationRow).where(
+                NotificationRow.kind == "transport", NotificationRow.resolved_at.is_(None)
+            )
+        ):
+            if not row.dedupe_key.startswith(tuple(kept)):
+                row.resolved_at = now
+                row.acknowledged_at = row.acknowledged_at or now
         titles = activity_titles(session, misses)
         for activity in misses:
             minutes = (

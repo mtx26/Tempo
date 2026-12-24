@@ -86,7 +86,7 @@ from tests.integration.conftest import (
     sync_classes,
 )
 from tests.integration.test_planning_service import published_trips
-from tests.test_engine import FakeRouting
+from tests.test_engine import FakeRouting, Timetable
 from tests.test_travel_profile import Network
 
 pytestmark = pytest.mark.integration
@@ -2217,6 +2217,25 @@ def test_the_followed_journey_is_compromised_only_by_a_cancellation(
         ]
 
 
+def test_a_compromised_journey_that_runs_again_is_no_longer_told(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Essai du 24/12 (real time on the bench): a ride cancelled, then running again. The
+    notice « Trajet compromis » is closed as soon as MOTIS has the journey running again."""
+    journey = train(NOW + timedelta(minutes=15))
+    publish(sessions, journey)
+    cancelled = live(journey, 0, cancelled=True)
+    trip_tracking.refresh_travel(sessions, lambda _: cancelled, NOW)
+    with sessions() as session:
+        (told,) = session.scalars(select(NotificationRow))
+        assert told.resolved_at is None
+    later = NOW + timedelta(minutes=2)
+    assert trip_tracking.refresh_travel(sessions, lambda _: live(journey, 0), later) == 1
+    with sessions() as session:
+        (told,) = session.scalars(select(NotificationRow))
+        assert told.resolved_at is not None
+
+
 @pytest.mark.parametrize(
     ("hours", "returning", "changes"),
     [
@@ -3070,6 +3089,44 @@ def test_a_trip_says_nothing_more_once_left_then_over(sessions: sessionmaker[Ses
     assert live().resolved_at is None and "Tu n'es pas parti" not in live().message
     departure_job(sessions, FakeRouting(), datetime(2026, 12, 7, 10, 5, tzinfo=TZ), TZ)
     assert live().resolved_at is not None
+
+
+def test_a_journey_found_again_for_a_trip_planned_without_one_asks_for_a_new_plan(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Essai du 24/12 (real time on the bench): the plan has no journey to the class (its line
+    was cancelled when it was computed); the departure check finds one from the phone: a new
+    plan is asked for, once, or the published plan keeps saying « aucun trajet possible »."""
+    configure(sessions)
+    exact_class_times(sessions)
+    sync_classes(sessions, FEED, NOW, TZ)
+    replan_job(sessions, Timetable([]), NOW, TZ)  # no train at all: no journey planned
+    before = datetime(2026, 12, 7, 9, 5, tzinfo=TZ)
+    _phone_at(sessions, before, 50.668, 4.612)
+    with sessions() as s:
+        assert replan_request(s) is None
+    departure_job(sessions, FakeRouting(), before, TZ)
+    with sessions() as s:
+        asked = replan_request(s)
+        assert asked is not None
+    departure_job(sessions, FakeRouting(), before + timedelta(minutes=1), TZ)
+    with sessions() as s:
+        assert replan_request(s) == asked  # said once for this state of the trip
+
+
+def test_late_before_the_planned_departure_asks_nothing(sessions: sessionmaker[Session]) -> None:
+    """Essai du 24/12 (real time on the bench): the line is cancelled, so the class will be
+    reached late, but the planned departure (09:20) has not come yet: « tu n'es pas parti »
+    would be false, nothing is asked."""
+    configure(sessions)
+    exact_class_times(sessions)
+    sync_classes(sessions, FEED, NOW, TZ)
+    replan_job(sessions, FakeRouting(), NOW, TZ)
+    early = datetime(2026, 12, 7, 9, 10, tzinfo=TZ)
+    _phone_at(sessions, early, 50.668, 4.612)
+    slow = FakeRouting({frozenset({"home", "campus"}): 70})  # nothing gets there in time now
+    assert departure_job(sessions, slow, early, TZ) in ("late", "impossible")
+    assert not _questions(sessions)
 
 
 def test_late_away_from_the_origin_asks_nothing(sessions: sessionmaker[Session]) -> None:
