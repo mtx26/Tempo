@@ -10,7 +10,7 @@ background: false
 # validate
 
 Valide le changement courant selon les [règles de Tempo](../../../AGENTS.md), section
-Validation. Précisions de l'appelant : $ARGUMENTS
+« Changing code ». Précisions de l'appelant : $ARGUMENTS
 
 Ne modifie aucun fichier pendant la validation.
 
