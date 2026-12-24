@@ -484,19 +484,30 @@ def finish(turn: Turn, text: str, *, preview: bool = False) -> Reply:
 def ask(turn: Turn, arguments: dict[str, Any]) -> Reply:
     """``clarify_request``: the changes of the turn and those the model declares wait in a draft
     for the user's answer, with the request waiting in the thread (a waiting draft's question
-    is asked with the new one); nothing is applied. Invalid arguments raise, for the model to
-    correct (``OpError``, ``ValidationError``)."""
+    is asked with the new one); nothing is applied. With ``preview_now`` and no draft already
+    waiting, they are previewed at once instead, the question asked beside the preview (#71).
+    Invalid arguments raise, for the model to correct (``OpError``, ``ValidationError``)."""
     body = ClarifyIn.model_validate(arguments)
     steps = _declared(list(turn.steps), body.changes)
     steps, keep, previous = _join(turn, steps, _activity_ids(body.keep_activities))
     question = body.question
     if previous is not None and previous.kind == CONVERSATION_DRAFT_KIND:
         question = " ".join(dict.fromkeys([previous.details["question"], question]))
-    if body.preview_now and steps:  # what is complete never waits for the question (#71)
+    # What is complete never waits for the question (#71). A draft already waiting keeps
+    # everything: its own changes were said to depend on its answer.
+    waits = previous is not None and previous.kind == CONVERSATION_DRAFT_KIND
+    if body.preview_now and steps and not waits:
         _rollback(turn)
         turn.steps.clear()
-        shown = _rerun(turn, steps, kept_activities(turn.ctx, keep), keep, previous, numbered=False)
+        try:
+            shown = _rerun(
+                turn, steps, kept_activities(turn.ctx, keep), keep, previous, numbered=False
+            )
+        except (OpError, ValidationError) as exc:  # nothing prepared is kept: said so
+            return abort(turn, validation_detail(exc))
         shown.text += f" Autre point, à préciser : {question}"
+        for card in shown.display:
+            card["text"] = shown.text
         return shown
     reply = Reply("", turn.operations, status=body.reason)
     try:

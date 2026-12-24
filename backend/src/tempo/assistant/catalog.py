@@ -986,7 +986,7 @@ class EventIn(Strict):
         default=None,
         ge=1,
         le=DAY_MINUTES,
-        description="Split work: shortest session (none by default)",
+        description=f"Split work: shortest session ({MIN_SESSION_MINUTES} min by default)",
     )
     session_max_minutes: int | None = Field(
         default=None,
@@ -1127,8 +1127,9 @@ def _bounds(
     body: "EventIn | EventUpdateIn", row: ActivityRow | None = None
 ) -> tuple[int | None, int | None]:
     """The session bounds of work given in ``body`` (over those of ``row``): the shortest and
-    the longest session when split (by default no shortest one, ``MIN_SESSION_MINUTES``, and
-    120 min), (None, None) for one block. Split or not: as said (``splittable``), else split
+    the longest session when split (by default ``MIN_SESSION_MINUTES`` and 120 min; a longest
+    one asked shorter than the shortest in force lowers it too), (None, None) for one block.
+    Split or not: as said (``splittable``), else split
     when a session length is asked for, else as it is (``row``), else the default of its kind
     (user's decision of 23/12: study in sessions, a task in one block; a time given holds one
     block there)."""
@@ -1145,8 +1146,10 @@ def _bounds(
         return None, None
     high = body.session_max_minutes or (row and row.session_max) or SESSION_MINUTES
     # Not asked for: the default, or the longest session when that one is asked shorter.
-    low = body.session_min_minutes or (row and row.session_min) or min(MIN_SESSION_MINUTES, high)
+    low = body.session_min_minutes or (row and row.session_min) or MIN_SESSION_MINUTES
     if body.session_min_minutes is None:
+        # The longest session asked shorter than the shortest one in force: the user's word
+        # wins, both take it (never a refusal for a default the user did not choose).
         low = min(low, high)
     if low > high:
         raise OpError("séance la plus courte plus longue que la plus longue")

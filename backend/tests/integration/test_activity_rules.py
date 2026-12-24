@@ -372,6 +372,11 @@ def test_a_session_of_study_lasts_at_least_half_an_hour(session: Session) -> Non
     assert study["activity"]["session_minutes"] == [30, 120]
     short = ok(session, "create_event", kind="study", title="Fiche", session_max_minutes=20)
     assert short["activity"]["session_minutes"] == [20, 20]  # asked shorter: as asked
+    lowered = ok(
+        session, "update_event", activity_id=study["activity"]["id"], session_max_minutes=20
+    )
+    assert lowered["activity"]["session_minutes"] == [20, 20]  # the user's word, no refusal
+    ok(session, "update_event", activity_id=study["activity"]["id"], session_max_minutes=120)
     ok(session, "log_work", activity_id=study["activity"]["id"], minutes=105)
     replan(session, FakeRouting(), NOW, TZ, reason="t")
     rest = [

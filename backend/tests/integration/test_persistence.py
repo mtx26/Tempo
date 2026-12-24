@@ -257,6 +257,42 @@ def test_the_job_and_the_url_of_the_former_ical_feed_are_removed(database_url: s
         assert classes == 1
 
 
+def test_the_former_default_of_no_shortest_session_becomes_half_an_hour(database_url: str) -> None:
+    """Issue #47 (0048): split work that carried the former default (1 minute) takes 30; a
+    shortest session asked for and a longest one under 30 minutes are kept; and back."""
+    from alembic import command
+    from sqlalchemy import create_engine, text
+
+    from tempo.db.migrations import alembic_config, upgrade_to_head
+
+    bounds = "SELECT title, session_min, session_max FROM activity ORDER BY title"
+    with scratch_database(database_url, "sessions") as url:
+        command.upgrade(alembic_config(url), "0047")
+        engine = create_engine(url)
+        try:
+            with engine.begin() as conn:
+                for title, low, high in (("a", 1, 120), ("b", 1, 20), ("c", 45, 120)):
+                    conn.execute(
+                        text(
+                            "INSERT INTO activity (id, kind, title, scheduling, status, source, "
+                            "earliest_start_at, duration_minutes, session_min, session_max) "
+                            "VALUES (gen_random_uuid(), 'study', :title, 'flexible', 'active', "
+                            "'assistant', now(), 300, :low, :high)"
+                        ),
+                        {"title": title, "low": low, "high": high},
+                    )
+            upgrade_to_head(url)
+            with engine.connect() as conn:
+                after = [tuple(row) for row in conn.execute(text(bounds))]
+            command.downgrade(alembic_config(url), "0047")
+            with engine.connect() as conn:
+                back = [tuple(row) for row in conn.execute(text(bounds))]
+        finally:
+            engine.dispose()
+        assert after == [("a", 30, 120), ("b", 1, 20), ("c", 45, 120)]
+        assert back == [("a", 1, 120), ("b", 1, 20), ("c", 45, 120)]
+
+
 def test_the_pending_proposals_of_a_source_are_marked_handed_over(database_url: str) -> None:
     """Home Assistant already pushed them to the phone: Lia does not get them again (#36);
     a conversation's preview is not a source's."""

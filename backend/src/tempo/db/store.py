@@ -575,7 +575,9 @@ def proposal_revision(session: Session, kind: str, details: dict[str, Any]) -> s
         state = replan_state(session)
         if state.revision is not None and not _real_time(state.reasons):
             return digest(str(state.revision))
-        answered = None if version is None else version.summary.get("request")
+        # Answered by the worker only: a plan an agreement published is a change of its own.
+        by_worker = version is not None and version.summary.get("reason") == "requested"
+        answered = version.summary.get("request") if version is not None and by_worker else None
         return digest(str(answered or (version.id if version else "")))
     if "activity_id" not in details:
         return None
