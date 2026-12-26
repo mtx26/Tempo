@@ -61,7 +61,7 @@ from tempo.db.store import (
     trip_conditions,
 )
 from tempo.domain.models import Range
-from tempo.domain.ops import close, logged, remaining
+from tempo.domain.ops import close, given_at, logged, remaining
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
@@ -324,7 +324,7 @@ def _daylight(
 class LoadedInput:
     data: PlanningInput
     spread: dict[str, int] = field(default_factory=dict)
-    """Split activities whose deadline is beyond the horizon -> minutes planned in this
+    """Flexible activities whose window ends beyond the horizon -> minutes planned in this
     horizon."""
     warnings: list[Issue] = field(default_factory=list)
     """Load to watch (``pace``): the regular distribution no longer suffices."""
@@ -332,6 +332,8 @@ class LoadedInput:
     """Questions about the sources (e.g. is this an exam?), with when the answer is needed."""
     question_subject: dict[str, dict[str, Any]] = field(default_factory=dict)
     """What each of them is about (``notification.subject``, issue #36)."""
+    beyond: list[str] = field(default_factory=list)
+    """Activities the user gave a time after the horizon: their session stays there."""
 
 
 def _spread(
@@ -351,11 +353,24 @@ def _spread(
     starting later with no allowed time left in the
     horizon waits for the next one. Work shorter than one session counts for no share and no
     pace warning (``pace``: the regular distribution no longer suffices)."""
-    spread: dict[str, int] = {}
     warnings: list[Issue] = []
 
     def minutes(request: ActivityRequest) -> int:
         return int(request.duration.total_seconds() // 60)
+
+    def held_whole(request: ActivityRequest) -> bool:
+        """Whether a free period of the horizon is long enough for its one block."""
+        return any(
+            min(utc(w.end), utc(horizon_end)) - max(utc(w.start), utc(now)) >= request.duration
+            for w in request.allowed
+        )
+
+    # One block is planned whole or waits: nothing is read after the horizon (issue #60).
+    spread = {
+        r.activity_id: minutes(r) if held_whole(r) else 0
+        for r in requests
+        if r.sessions is None and r.latest_end and utc(r.latest_end) > utc(horizon_end)
+    }
 
     far = sorted(
         (
@@ -476,6 +491,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     requests: list[ActivityRequest] = []
     kept: list[PlannedSession] = []
     kinds: dict[str, str] = {}
+    beyond: list[str] = []
     rows = session.scalars(
         select(ActivityRow).where(
             ActivityRow.status == "active",
@@ -543,6 +559,10 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         )
         if minutes <= 0 and (journeys or not held):
             continue  # nothing left to place, and no session kept as it is without journeys
+        given = given_at(session, act.id, tz)
+        if given is not None and utc(given) + timedelta(minutes=minutes) > utc(horizon_end):
+            beyond.append(key)
+            continue
         window = Interval(act.earliest_start_at, act.latest_end_at or horizon_end)
         kinds[key] = act.kind
         requests.append(
@@ -654,7 +674,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         question: {"type": "exam", "activities": list(series[title].values())}
         for question, title in exams.items()
     }
-    return LoadedInput(data, spread, warnings, questions, subjects)
+    return LoadedInput(data, spread, warnings, questions, subjects, beyond)
 
 
 def _heading(
@@ -1062,7 +1082,8 @@ def _publish_sessions(
                 PlanItemRow.state == "planned",
             )
         )
-        if not row.start_at <= now < row.end_at
+        if str(row.activity_id) not in computed.get("beyond", ())
+        and not row.start_at <= now < row.end_at
         and (row.start_at > now or str(row.activity_id) in placed)
     ]
     fresh = [
@@ -1277,6 +1298,7 @@ def calculate(
     return {
         "summary": summary,
         "solver_status": (result.solver_status if result else "")[:20],
+        "beyond": loaded.beyond,
         "placed": sorted(r.activity_id for r in loaded.data.activities),
         "sessions": []
         if result is None

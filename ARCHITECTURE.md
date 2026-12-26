@@ -1864,7 +1864,10 @@ trajet maximal 180 min ; valeurs générales des séances (`session_preferences`
 120 min, la plus longue préférée, 30 min au moins par défaut, pour l'étude et les tâches
 fractionnables).
 
-**Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`). Une
+**Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`). Un bloc
+unique y tient en entier ou attend, sans échéance annoncée manquée quand sa fenêtre va plus loin :
+rien n'est lu après l'horizon. Seule exception, une heure donnée par l'utilisateur après l'horizon
+garde sa séance telle quelle (issue #60). Une
 activité découpée dont l'échéance est plus lointaine planifie maintenant la plus grande de deux
 parts : sa part proportionnelle à son temps autorisé de l'horizon, et ce que la capacité connue après l'horizon ne pourra pas absorber, jamais moins
 d'une séance qui n'est pas brève (la moitié de la séance préférée, ou la séance minimale
@@ -2802,8 +2805,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
   plages ; une heure donnée qui contredit une autre condition stricte, ou qu'un engagement
   fixe recouvre, laisse l'activité sans créneau (signalé) au lieu de l'emporter, sans
   notification de conflit ; une activité tenue n'a pas la tolérance de retard des engagements
-  à heure fixe ; une heure au-delà de l'horizon n'apparaît dans le calendrier qu'une fois
-  l'horizon atteint.
+  à heure fixe.
 - **Lumière du jour sans lieu ni base.** Un entraînement flexible dehors sans lieu, un jour où
   aucun lieu de base n'est déclaré, n'a pas de lumière du jour ce jour-là ; elle arrive au
   calcul qui suit la déclaration d'une base.
