@@ -214,7 +214,6 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             days = {"all_day": True, "all_day_last_day": (first + timedelta(days=1)).isoformat()}
             added = {"title": "Congé", "kind": "personal", "scheduling": "fixed", "notes": ""}
 
-
             async def by_hand(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 changes = [{"name": name, "arguments": arguments}]
                 return dict(await client.submit(changes, at_once=True))

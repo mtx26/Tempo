@@ -104,12 +104,12 @@ async def test_a_session_is_avoided_at_the_time_shown(
     assert avoided["arguments"]["ranges"] == [slot] and sent["at_once"] is False
 
 
-async def test_a_preview_is_decided(
+async def test_a_preview_is_confirmed(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:
-    aioclient_mock.post(f"{CHANGES}/p1", json={"status": "rejected", "text": "Refusé."})
-    await _send(hass, {"type": "tempo/decide", "proposal_id": "p1", "approve": False})
-    assert calls(aioclient_mock, "post", "/v1/changes/p1")[0][2] == {"approve": False}
+    aioclient_mock.post(f"{CHANGES}/p1", json=DONE)
+    await _send(hass, {"type": "tempo/confirm", "proposal_id": "p1"})
+    assert len(calls(aioclient_mock, "post", "/v1/changes/p1")) == 1
 
 
 async def test_only_who_controls_the_planning_uses_the_page(

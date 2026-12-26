@@ -52,7 +52,8 @@ class TempoPlanPreview extends HTMLElement {
         h4::first-letter { text-transform: uppercase; }
         ul { list-style: none; margin: 0; padding: 0; }
         li { display: flex; gap: 8px; padding: 3px 6px; border-radius: 6px; }
-        .time { flex: none; min-width: 6.5em; font-variant-numeric: tabular-nums; }
+        li .time { flex: none; min-width: 6.5em; font-variant-numeric: tabular-nums; }
+        li span { min-width: 0; overflow-wrap: anywhere; }
         .place { color: var(--secondary-text-color, #727272); }
         .removed { color: var(--disabled-text-color, #9e9e9e); text-decoration: line-through; }
         .added { background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.15); }

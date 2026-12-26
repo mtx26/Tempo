@@ -46,7 +46,7 @@
 - `requests.submit(ctx: OpContext, changes: list[Change]) -> Reply`: the waiting request of the thread lapses, `prepare`, then `confirm` at once unless `reply.asks`.
 - `requests.apply_together(ctx: OpContext, changes: list[Change]) -> None`: applied without a preview as one line of the history (calendar form); one that fails raises `OpError`.
 - `POST /v1/changes` `{"changes": [{"name", "arguments"}], "at_once": false}` → `{"status": "completed", "change_id", "text"}` or `{"status": "pending_confirmation", "proposal_id", "text", "problems", "days"}`; 422 `{"detail"}` when refused; 403 for a service's token.
-- `POST /v1/changes/{proposal_id}` `{"approve": bool}` → `{"status", "change_id"?, "text"}`; 422 when obsolete or over.
+- `POST /v1/changes/{proposal_id}` applies the preview → `{"status", "change_id", "text"}`; 422 when obsolete or over. One given up needs no call: it lapses, or the next one replaces it.
 
 The preview is asked when (`_asks`), over the items before and after without the journeys, compared by activity, start, end and mode:
 an activity the change does not write differs; or a movable one gets a time it did not have; or the plan has new problems.
@@ -59,13 +59,13 @@ What the change writes is read from its recorded rows (`history.elements`), thos
 ### Task 2: the integration
 
 **Interfaces — produces:**
-- `TempoApiClient.submit(changes, *, at_once=False) -> dict`, `TempoApiClient.decide(proposal_id, approve) -> dict` (120 s); `change` removed.
+- `TempoApiClient.submit(changes, *, at_once=False) -> dict`, `TempoApiClient.confirm(proposal_id) -> dict` (120 s); `change` removed.
 - `gestures.avoid_session(client, activity_id, start, end) -> list[dict]`: `clear_time` first when a time given holds it.
-- Websocket commands, refused without control of « Planning »: `tempo/page` → `{"places", "horizon_days", "journeys"}`; `tempo/read` `{operation: get_schedule|list_activities|get_history, arguments}`; `tempo/submit` `{changes}` (create_event, update_event, cancel_event, undo_change); `tempo/avoid` `{activity_id, start, end}`; `tempo/decide` `{proposal_id, approve}`. Error codes: `refused` (the backend's words), `unknown` (no answer in time), `unavailable`.
+- Websocket commands, refused without control of « Planning »: `tempo/page` → `{"places", "horizon_days", "journeys"}`; `tempo/read` `{operation: get_schedule|list_activities|get_history, arguments}`; `tempo/submit` `{name, arguments}` (create_event, update_event, cancel_event, undo_change); `tempo/avoid` `{activity_id, start, end}`; `tempo/confirm` `{proposal_id}`. Error codes: `refused` (the backend's words), `unknown` (no answer in time), `unavailable`.
 - Panel `tempo`, registered with the entry, removed with it.
 
 - [ ] Tests in `homeassistant/tests/test_page.py`: panel registered and removed; each command's request to the backend; permission refused; an operation outside the list refused; the three error codes; the coordinator refreshed after a change. In `test_calendar.py`: a session deleted is one request with both operations and `at_once`.
-- [ ] Implement, run the Home Assistant suite, Ruff, mypy. Extend `test_ha_contract.py` with `submit` and `decide`. Commit.
+- [ ] Implement, run the Home Assistant suite, Ruff, mypy. Extend `test_ha_contract.py` with `submit` and `confirm`. Commit.
 
 ### Task 3: the page
 

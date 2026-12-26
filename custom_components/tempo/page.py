@@ -53,7 +53,7 @@ def async_remove_panel(hass: HomeAssistant) -> None:
 @callback
 def async_register_commands(hass: HomeAssistant) -> None:
     """Register the commands of the page."""
-    for command in (ws_page, ws_read, ws_submit, ws_avoid, ws_decide):
+    for command in (ws_page, ws_read, ws_submit, ws_avoid, ws_confirm):
         websocket_api.async_register_command(hass, command)
 
 
@@ -173,19 +173,15 @@ async def ws_avoid(
 
 
 @websocket_api.websocket_command(
-    {
-        probatio.Required("type"): "tempo/decide",
-        probatio.Required("proposal_id"): str,
-        probatio.Required("approve"): bool,
-    }
+    {probatio.Required("type"): "tempo/confirm", probatio.Required("proposal_id"): str}
 )
 @websocket_api.async_response
-async def ws_decide(
+async def ws_confirm(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """The preview applied, or given up."""
+    """The preview applied."""
 
     async def command(coordinator: TempoCoordinator, msg: dict[str, Any]) -> dict[str, Any]:
-        return await coordinator.client.decide(msg["proposal_id"], msg["approve"])
+        return await coordinator.client.confirm(msg["proposal_id"])
 
     await _answer(hass, connection, msg, command)

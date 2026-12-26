@@ -179,6 +179,11 @@ def schedule_items(
     items: list[dict[str, Any]] = []
     directory = place_directory(session)
 
+    def local(at: datetime) -> str:
+        """Read from the database or just placed, the same instant is written alike: a preview
+        compares and sorts them."""
+        return at.astimezone(tz).isoformat()
+
     def item(act: ActivityRow, begins: datetime, ends: datetime, row: PlanItemRow | None) -> None:
         if utc(ends) <= utc(start) or utc(begins) >= utc(end):
             return
@@ -193,10 +198,8 @@ def schedule_items(
                 "block_id": None if row is None else str(row.id),
                 "title": f"Étude : {act.title}" if act.kind == "study" else act.title,
                 "notes": act.notes,
-                # Read from the database or just placed, the same instant is written alike: a
-                # preview compares them.
-                "start": begins.astimezone(tz).isoformat(),
-                "end": ends.astimezone(tz).isoformat(),
+                "start": local(begins),
+                "end": local(ends),
                 "location": None if where is None else where.name,
                 "place_id": None if where is None else where.id,
                 "state": act.status if row is None else row.state,
@@ -284,8 +287,8 @@ def schedule_items(
                 "id": f"travel:{row.id}",
                 "activity_ref": served(row.anchor),
                 "title": f"Trajet {trip['origin_name']} → {trip['destination_name']}",
-                "start": trip["start"],
-                "end": trip["end"],
+                "start": local(datetime.fromisoformat(trip["start"])),
+                "end": local(datetime.fromisoformat(trip["end"])),
                 "status": trip["status"],
                 "departure": current.get("departure"),
                 "arrival": current.get("arrival"),

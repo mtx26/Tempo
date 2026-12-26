@@ -8,8 +8,8 @@ conversation shares with them (idempotency, the thread's lock, the reply), serve
   elements (``source`` + ``external_id``) through the same operations; the OpenAPI schema
   (``GET /v1/openapi.json``, ``api.app``) documents each operation with its input.
 - ``POST /v1/changes`` / ``POST /v1/changes/{proposal_id}``: a change made by hand in Home
-  Assistant (issue #77), applied at once unless its preview must be shown, then the decision on
-  that preview.
+  Assistant (issue #77), applied at once unless its preview must be shown, then that
+  preview confirmed.
 """
 
 import hashlib
@@ -28,7 +28,6 @@ from sqlalchemy.orm import Session
 from tempo.api.location import SessionDep
 from tempo.application.requests import (
     Change,
-    DecideIn,
     Reply,
     apply_together,
     run_change,
@@ -143,11 +142,6 @@ class ChangesIn(BaseModel):
     )
 
 
-class DecisionIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    approve: bool
-
-
 @router.post("/changes")
 def make_changes(body: ChangesIn, request: Request, session: SessionDep) -> dict[str, Any]:
     ctx = _by_hand(request, session)
@@ -160,12 +154,12 @@ def make_changes(body: ChangesIn, request: Request, session: SessionDep) -> dict
 
 
 @router.post("/changes/{proposal_id}")
-def decide_changes(
-    proposal_id: uuid.UUID, body: DecisionIn, request: Request, session: SessionDep
+def confirm_changes(
+    proposal_id: uuid.UUID, request: Request, session: SessionDep
 ) -> dict[str, Any]:
     ctx = _by_hand(request, session)
     try:
-        return _made(ctx, *settle(ctx, DecideIn(proposal_id=proposal_id, approve=body.approve)))
+        return _made(ctx, *settle(ctx, proposal_id))
     except (OpError, ValidationError) as exc:
         raise _refusal(exc) from exc
 
@@ -173,7 +167,7 @@ def decide_changes(
 def _by_hand(request: Request, session: Session) -> OpContext:
     """The page's own thread, one request at a time."""
     thread_scope(session, PAGE, PAGE)
-    ctx = _context(request, session, request.state.client)
+    ctx = _context(request, session, "ha")  # made by hand, whichever token Home Assistant has
     ctx.user_id = PAGE
     return ctx
 

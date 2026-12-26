@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session
 from tempo.api.app import create_app
 from tempo.application.requests import (
     Change,
-    DecideIn,
     ProposeIn,
     Reply,
     active_requests,
@@ -86,20 +85,8 @@ def test_it_asks_when_a_session_moves(planned: Session) -> None:
     assert (reply.status, reply.asks, change) == ("pending_confirmation", True, None)
     assert state(planned) == before and reply.display[0]["data"]["days"]
     assert reply.proposal_id
-    decision = DecideIn(proposal_id=uuid.UUID(reply.proposal_id), approve=True)
-    done, change = settle(page(planned), decision)
+    done, change = settle(page(planned), uuid.UUID(reply.proposal_id))
     assert done.status == "completed" and history(planned)[0]["id"] == str(change)
-
-
-def test_a_preview_refused_changes_nothing(planned: Session) -> None:
-    before = state(planned)
-    reply, _ = make(planned, "create_event", title="Bricolage", kind="task", duration_minutes=60)
-    assert reply.proposal_id
-    decision = DecideIn(proposal_id=uuid.UUID(reply.proposal_id), approve=False)
-    done, change = settle(page(planned), decision)
-    assert (done.status, change, state(planned)) == ("rejected", None, before)
-    with pytest.raises(OpError, match="n'attend pas ou plus"):
-        settle(page(planned), decision)
 
 
 def test_it_asks_when_tempo_chose_the_time(planned: Session) -> None:
@@ -142,6 +129,8 @@ def test_a_new_request_replaces_the_page_s_own(planned: Session) -> None:
     first, _ = make(planned, "create_event", title="Premier", **task)
     second, _ = make(planned, "create_event", title="Second", **task)
     assert "Second" in second.text and "Premier" not in second.text
+    with pytest.raises(OpError, match="n'attend pas ou plus"):
+        settle(page(planned), uuid.UUID(first.proposal_id))
     [waiting] = active_requests(page(planned))
     assert str(waiting.id) == second.proposal_id != first.proposal_id
     assert len(active_requests(claude)) == 1
@@ -212,8 +201,8 @@ def test_the_routes_make_show_and_decide(api: TestClient) -> None:
     shown = api.post("/v1/changes", json=undo, headers=AUTH).json()  # the first plan: it asks
     assert shown["status"] == "pending_confirmation" and shown["days"]
     path = f"/v1/changes/{shown['proposal_id']}"
-    assert api.post(path, json={"approve": True}, headers=AUTH).json()["status"] == "completed"
-    again = api.post(path, json={"approve": True}, headers=AUTH)
+    assert api.post(path, headers=AUTH).json()["status"] == "completed"
+    again = api.post(path, headers=AUTH)
     assert again.status_code == 422 and "n'attend pas ou plus" in again.json()["detail"]
     wrong = {"changes": [{"name": "create_event", "arguments": {"title": ""}}]}
     refused = api.post("/v1/changes", json=wrong, headers=AUTH)

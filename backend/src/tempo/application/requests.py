@@ -680,13 +680,14 @@ def submit(ctx: OpContext, changes: list[Change]) -> tuple[Reply, uuid.UUID | No
         raise OpError(failed[0] if failed else reply.text)
     if reply.asks:
         return reply, None
-    return settle(ctx, DecideIn(proposal_id=uuid.UUID(reply.proposal_id), approve=True))
+    return settle(ctx, uuid.UUID(reply.proposal_id))
 
 
-def settle(ctx: OpContext, body: DecideIn) -> tuple[Reply, uuid.UUID | None]:
-    """The user's decision on the page's preview, with the change it makes in the history."""
-    status, said = confirm(ctx, body)
-    if status in ("obsolete", "interrupted"):
+def settle(ctx: OpContext, proposal_id: uuid.UUID) -> tuple[Reply, uuid.UUID | None]:
+    """The page's preview applied, with the change it makes in the history. One given up lapses,
+    or is replaced (``submit``)."""
+    status, said = confirm(ctx, DecideIn(proposal_id=proposal_id, approve=True))
+    if status != "completed":
         raise OpError(said)
     return Reply(said, status=status), None if ctx.entry is None else ctx.entry.change_id
 

@@ -219,16 +219,16 @@ class TempoApiClient:
         ``at_once``: never previewed."""
         return await self._change("/v1/changes", {"changes": changes, "at_once": at_once})
 
-    async def decide(self, proposal_id: str, approve: bool) -> dict[str, Any]:
-        """POST /v1/changes/{proposal_id}: the preview applied, or given up."""
-        return await self._change(f"/v1/changes/{_seg(proposal_id)}", {"approve": approve})
+    async def confirm(self, proposal_id: str) -> dict[str, Any]:
+        """POST /v1/changes/{proposal_id}: the preview applied (one given up lapses)."""
+        return await self._change(f"/v1/changes/{_seg(proposal_id)}")
 
     # --- helpers ----------------------------------------------------------------------------
 
     async def _get(self, path: str, params: dict[str, str] | None = None) -> Any:
         return await self._request("GET", path, params=params)
 
-    async def _change(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _change(self, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         return cast(
             dict[str, Any],
             await self._request("POST", path, json=payload, seconds=CHANGE_TIMEOUT_SECONDS),
