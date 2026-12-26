@@ -160,24 +160,28 @@ def _states(row: ChangeRow) -> Iterable[dict[str, Any]]:
 
 
 def _elements(session: Session, rows: Iterable[ChangeRow]) -> set[str]:
-    """The elements these rows belong to: an activity with its conditions (those placed after it
-    too), attendance, sessions, work and reminders; a series with every occurrence it has now,
-    those the worker added since included."""
+    """The elements these rows belong to: an activity with its conditions, attendance, sessions
+    and work; a series with every occurrence it has now, those the worker added since included. A
+    reminder of an activity, or the order after it, depends only on its being there: it shares an
+    element (``there:``) with what adds or removes it, not with its other changes."""
     found: set[str] = set()
     series: set[str] = set()
     for row in rows:
+        if row.table_name == "activity" and None in (row.before, row.after):
+            found |= {f"there:{state['id']}" for state in _states(row)}
         for state in _states(row):
             own = state.get("activity_id") if row.table_name in OF_ACTIVITY else None
             found.add(str(own or state[KEYS.get(row.table_name, "id")]))
             if row.table_name == "recurrence_series":
                 series.add(state["id"])
             elif row.table_name == "reminder" and state["target_id"]:
-                found.add(state["target_id"])
+                found.add(f"there:{state['target_id']}")
             elif row.table_name == "slot":
-                found |= {r["after"] for r in state["ranges"] if r.get("after")}
+                found |= {f"there:{r['after']}" for r in state["ranges"] if r.get("after")}
     if series:
         occurrences = select(ActivityRow.id).where(ActivityRow.series_id.in_(series))
-        found |= {str(value) for value in session.scalars(occurrences)}
+        for value in session.scalars(occurrences):  # it may add or remove any of them
+            found |= {str(value), f"there:{value}"}
     return found
 
 

@@ -508,6 +508,18 @@ def test_the_reminder_of_a_cancelled_activity_comes_back_with_it(session: Sessio
     assert len(do(session, "list_reminders")["reminders"]) == 1
 
 
+def test_a_reminder_added_since_does_not_hold_another_change(session: Session) -> None:
+    seed(session)
+    activity = _event(session)
+    do(session, "update_event", activity_id=activity, start="2026-12-10T19:00")
+    do(session, "create_reminder", message="Carte", target_id=activity, offset_minutes=30)
+    reminder, moved, creation = history(session)
+    assert reminder["undoable"] and moved["undoable"]
+    assert creation["undo_first"]["id"] == reminder["id"]  # it would lose its activity
+    do(session, "undo_change", change_id=moved["id"])
+    assert len(do(session, "list_reminders")["reminders"]) == 1
+
+
 def test_a_session_deleted_comes_back_without_its_purged_plan(session: Session) -> None:
     seed(session)
     source = _source(session)
@@ -563,6 +575,8 @@ def test_the_order_after_an_activity_is_undone_before_it(session: Session) -> No
     )
     order, _, creation = history(session)
     assert creation["undo_first"]["id"] == order["id"]
+    do(session, "update_event", activity_id=first, title="Contrôle")
+    assert history(session)[1]["undoable"]  # its name does not matter to the order
 
 
 def test_an_entry_of_an_operation_removed_since_has_a_plain_text(session: Session) -> None:

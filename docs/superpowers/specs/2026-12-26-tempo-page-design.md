@@ -97,7 +97,8 @@ Decided by the user (26/12): the page handles beforehand what is known to be ref
 - Undoing puts back what the change wrote, then the usual re-plan runs. Fixed activities return
   exactly; movable sessions may get another time, and the preview shows it.
 - **Reverse order**: refused if a later change, not undone, touched the same element; the answer names
-  it. The same element is the same activity with its conditions, attendance, work and reminders; for a
+  it. The same element is the same activity with its conditions, attendance and work (a reminder, or
+  the order after an activity, only holds what adds or removes that activity); for a
   series, each occurrence is its own, and a change of the series touches all of them; for planned
   locations, periods that overlap. What Tempo writes by itself (a re-plan, an event over) does not
   count as a change.

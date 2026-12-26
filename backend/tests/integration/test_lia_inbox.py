@@ -29,6 +29,7 @@ from tempo.db.models import (
     ProposalRow,
 )
 from tempo.db.store import TripNotice, notify, notify_trip, propose
+from tempo.planning.history import lines
 from tests.integration.conftest import add_class
 from tests.integration.test_assistant import ScriptedModels, response, say, tool_use
 from tests.integration.test_mcp_lia import LIA, connect, server
@@ -127,9 +128,10 @@ def test_the_questions_and_problems_wait_in_lia_s_inbox(server: str, engine: Eng
 
 def test_lia_s_answer_with_proof_is_applied_and_told(server: str, engine: Engine) -> None:
     lesson(engine)
+    lesson(engine, "u2")
     with Session(engine) as session:
-        (class_id,) = session.scalars(select(ActivityRow.id).where(ActivityRow.kind == "class"))
-    subject = {"type": "exam", "activities": [str(class_id)]}
+        class_id, other = session.scalars(select(ActivityRow.id).where(ActivityRow.kind == "class"))
+    subject = {"type": "exam", "activities": [str(class_id), str(other)]}
     exam = question(engine, "question", "« Analyse » est-il un examen ?", subject)
 
     async def scenario() -> dict[str, Any]:
@@ -178,6 +180,9 @@ def test_lia_s_answer_with_proof_is_applied_and_told(server: str, engine: Engine
             exam,
             {"choice": "Examen", "proofs": ["Analyse"], "applied": True},
         )
+        ([line], _) = lines(session, 5)  # one answer, one line, in words
+        assert len(line.entries) == 2 and line.undoable
+        assert all("Analyse" in (entry.words or "") for entry in line.entries)
 
 
 def test_without_an_answer_the_user_gets_the_question(server: str, engine: Engine) -> None:
