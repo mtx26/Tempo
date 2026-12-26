@@ -22,8 +22,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from tempo.api.location import SessionDep
-from tempo.application.requests import Reply
-from tempo.assistant.catalog import CATALOG, OpContext, run_operation, tool_definitions
+from tempo.application.requests import Reply, run_change
+from tempo.assistant.catalog import CATALOG, OpContext, tool_definitions
 from tempo.const import IDEMPOTENCY_RETENTION, SERVICE_SOURCES
 from tempo.db.models import ProposalRow, column_length
 from tempo.db.store import get_setting, set_setting
@@ -108,7 +108,7 @@ def call_operation(
         key, fingerprint, previous = idempotency(session, name, idempotency_key, body)
         if previous is not None:
             return previous
-    outcome = run_operation(_context(request, session, client), name, body)
+    outcome, _ = run_change(_context(request, session, client), name, body)
     if not outcome["ok"]:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, outcome["error"])
     if key is not None:

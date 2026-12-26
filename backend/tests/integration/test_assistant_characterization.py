@@ -334,7 +334,8 @@ LABELS = {
     "create_reminder": "Ajout du rappel",
     "cancel_reminder": "Annulation du rappel",
     "set_exam": "Statut d'examen",
-    "plan_now": "Modification",  # no label of its own
+    "plan_now": "Recalcul du planning",
+    "undo_change": "Annulation du changement",
 }
 
 

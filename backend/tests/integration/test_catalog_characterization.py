@@ -20,6 +20,7 @@ from tempo.const import WORK_CATEGORIES
 from tempo.db.models import (
     ICAL,
     ActivityRow,
+    AuditEntry,
     PlaceRow,
     ProposalRow,
     RecurrenceSeriesRow,
@@ -269,8 +270,8 @@ def test_a_condition_is_added_replaced_then_deleted(session: Session) -> None:
 
 
 def test_history_names_the_entity_each_applied_change_touched(session: Session) -> None:
-    """``get_history``: one entry per applied change, its entity read from the result (reads
-    and simulations leave none)."""
+    """The audit: one entry per applied change, its entity read from the result (reads and
+    simulations leave none)."""
     seed(session)
     event: dict[str, Any] = {
         "title": "Dentiste",
@@ -295,8 +296,8 @@ def test_history_names_the_entity_each_applied_change_touched(session: Session) 
     ok(session, "delete_condition", id=condition)
     ok(session, "list_activities")
     ok(session, "plan_now", dry_run=True)
-    entries = ok(session, "get_history", limit=100)["entries"]
-    assert sorted((e["actor"], e["action"], e["entity"], e["id"]) for e in entries) == sorted(
+    entries = session.scalars(select(AuditEntry))
+    assert sorted((e.actor, e.action, e.entity, e.entity_id) for e in entries) == sorted(
         [
             ("test", "op:create_event", "activity", activity),
             ("test", "op:create_event", "series", series),

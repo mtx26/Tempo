@@ -216,6 +216,7 @@ def test_task_creation_is_audited(api: TestClient, engine: Engine) -> None:
     with Session(engine) as s:
         entries = s.query(AuditEntry).filter(AuditEntry.actor == "api").all()
     assert [e.action for e in entries] == ["op:create_event"]
+    assert entries[0].change_id is not None and entries[0].words  # a line of the history
 
 
 POSITION = {

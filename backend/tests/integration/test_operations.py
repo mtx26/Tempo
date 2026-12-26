@@ -1422,7 +1422,7 @@ def test_read_operations_answer(session: Session) -> None:
     assert ok(session, "list_activities")["activities"][0]["title"] == "maths"
     assert ok(session, "get_sources_status")["llm_required"] is False
     assert ok(session, "explain_plan")["active_plan"]["status"] == "complete"
-    assert ok(session, "get_history")["entries"]
+    assert ok(session, "get_history") == {"entries": [], "more": False}  # no change made
     assert "intervalle" in err(
         session, "get_schedule", start="2026-12-07T00:00", end="2026-12-06T00:00"
     )

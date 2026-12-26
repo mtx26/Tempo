@@ -256,18 +256,26 @@ def acknowledge_replan(session: Session, request: uuid.UUID) -> None:
 
 
 def audit(
-    session: Session, actor: str, action: str, entity: str, entity_id: str, **details: Any
-) -> None:
-    session.add(
-        AuditEntry(
-            at=datetime.now(UTC),
-            actor=actor,
-            action=action,
-            entity=entity,
-            entity_id=entity_id,
-            details=details,
-        )
+    session: Session,
+    actor: str,
+    action: str,
+    entity: str,
+    entity_id: str,
+    *,
+    change_id: uuid.UUID | None = None,
+    **details: Any,
+) -> AuditEntry:
+    entry = AuditEntry(
+        at=datetime.now(UTC),
+        actor=actor,
+        action=action,
+        entity=entity,
+        entity_id=entity_id,
+        change_id=change_id,
+        details=details,
     )
+    session.add(entry)
+    return entry
 
 
 def digest(text: str) -> str:

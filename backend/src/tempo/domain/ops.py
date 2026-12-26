@@ -464,23 +464,23 @@ def set_conditions(
 ) -> None:
     """Replace the wanted (or avoided) conditions of ``source`` (the coach, a time given:
     never a condition of the journeys) on this activity by ``conditions`` (weight, None:
-    strict; ranges); the other conditions stay."""
-    session.execute(
-        delete(ConditionRow).where(
-            ConditionRow.activity_id == activity_id,
-            ConditionRow.source == source,
-            ConditionRow.wanted.is_(wanted),
-        )
+    strict; ranges); the other conditions stay. The same ones stay as they are: a service that
+    sends its element again changes nothing."""
+    own = (
+        ConditionRow.activity_id == activity_id,
+        ConditionRow.source == source,
+        ConditionRow.wanted.is_(wanted),
     )
+    new = [(weight, [r.payload() for r in ranges]) for weight, ranges in conditions]
+    stored = [(row.weight, row.ranges) for row in session.scalars(select(ConditionRow).where(*own))]
+    if sorted(stored, key=repr) == sorted(new, key=repr):
+        return
+    session.execute(delete(ConditionRow).where(*own))
     session.add_all(
         ConditionRow(
-            wanted=wanted,
-            weight=weight,
-            activity_id=activity_id,
-            source=source,
-            ranges=[r.payload() for r in ranges],
+            wanted=wanted, weight=weight, activity_id=activity_id, source=source, ranges=ranges
         )
-        for weight, ranges in conditions
+        for weight, ranges in new
     )
 
 
