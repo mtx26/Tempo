@@ -212,7 +212,8 @@ Restent à faire, par les étapes du §13 :
   - Un geste est calculé une fois, avec son plan (`POST /v1/changes`, `requests.submit`). Il est
     appliqué aussitôt avec ce plan, sauf si (`requests._asks`) : une séance ou une activité que le
     geste ne nomme pas bouge, apparaît ou disparaît (les trajets ne comptent pas) ; Tempo a choisi
-    une heure ; le plan a un nouveau problème. L'aperçu s'ouvre alors, à appliquer ou à corriger.
+    une heure ; le plan a un nouveau problème, ou ce que le geste change reste sans créneau.
+    L'aperçu s'ouvre alors, à appliquer ou à corriger.
   - La page dit d'avance ce qui serait refusé (titre ou durée manquants, heure passée, échéance trop
     proche, élément qui ne se modifie pas, changement à annuler avant un autre). Un autre refus
     s'affiche dans le formulaire, qui reste rempli. Sans calcul d'itinéraire, la page le dit et
@@ -429,7 +430,9 @@ Contrat (implémenté) :
   planning, le recalcul du tour (le dernier `plan_now`
   s'il suit la dernière étape, sinon un nouveau), simulation sans effet, donne le diff et les
   nouveaux problèmes ; l'aperçu dit les changements, tout ce que le recalcul change et ces
-  nouveaux problèmes (« Attention : … ») ; puis tout
+  nouveaux problèmes (« Attention : … »), dont toute activité que la demande crée, modifie ou
+  rétablit et qui reste, en tout ou en partie, sans créneau, avec ses minutes, même si elle l'était
+  déjà (issue #87 ; `service.publish`, `written`) ; la confirmation le redit ; puis tout
   est annulé
   (notifications, versions et demandes de recalcul comprises) et la
   demande `plan_changes` est enregistrée avec ses étapes (nom, arguments, identifiants créés

@@ -47,8 +47,9 @@ def describe_changes(
     session: Session, diff: dict[str, Any], tz: ZoneInfo
 ) -> tuple[list[str], list[str]]:
     """A re-plan in words: its concrete changes (old and new times of an activity whose one
-    session moved, counts otherwise, zero counts left out), and only the problems it adds,
-    never those the plan already had."""
+    session moved, counts otherwise, zero counts left out), and only the problems it adds or that
+    the request leaves on what it changes (``service.publish``), never the others the plan
+    already had."""
     moved = diff.get("moved_sessions", [])
     named = (
         {m["id"] for m in moved}
@@ -58,12 +59,13 @@ def describe_changes(
         | set(diff.get("new_unplanned", {}))
         | set(diff.get("new_deadline_misses", []))
     )
-    titles = {
-        str(row.id): row.title
+    rows = {
+        str(row.id): row
         for row in session.scalars(
             select(ActivityRow).where(ActivityRow.id.in_([uuid.UUID(i) for i in named]))
         )
     }
+    titles = {activity: row.title for activity, row in rows.items()}
 
     def when(value: str) -> str:
         return f"{datetime.fromisoformat(value).astimezone(tz):%d/%m à %H:%M}"
@@ -85,15 +87,17 @@ def describe_changes(
         changes.append(f"{len(resized)} durée(s) de séance modifiée(s)")
     if diff.get("journeys_changed"):
         changes.append("trajets recalculés")
+    unplanned = diff.get("new_unplanned", {})
     problems = [
-        f"« {titles.get(a, a)} » : {minutes} min non planifiées"
-        for a, minutes in diff.get("new_unplanned", {}).items()
+        f"« {titles.get(a, a)} » : {minutes} min non planifiées" for a, minutes in unplanned.items()
     ]
     problems += [
         f"échéance de « {titles.get(a, a)} » non tenue" for a in diff.get("new_deadline_misses", [])
     ]
     problems += [
         f"« {titles.get(a, a)} » sans créneau possible"
+        # Work has its minutes above.
+        + (f" ({rows[a].duration_minutes} min)" if a in rows and a not in unplanned else "")
         for a in diff.get("new_unplaced_activities", [])
     ]
     # Without the identifier of the condition a journey is excluded by: the assistant reads it

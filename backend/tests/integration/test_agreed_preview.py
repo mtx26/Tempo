@@ -243,7 +243,7 @@ def test_a_partial_plan_is_published_with_its_problems(
             {"name": "create_event", "arguments": STUDY},
         ],
     )
-    problem = "Attention : « Bloquée » sans créneau possible."
+    problem = "Attention : « Bloquée » sans créneau possible (120 min)."
     assert problem in words and problem in told, (words, told)
     version = active_version(session)
     assert version is not None and version.summary["status"] == "partial"
@@ -956,3 +956,113 @@ def test_a_preview_warns_of_the_journeys_its_change_makes_impossible(session: Se
     assert "Condition : évité (strict) pour les trajets (BUS)." in reply.text
     assert "Attention : " in reply.text and "Correspondance impossible" in reply.text
     assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", reply.text)  # no identifier for the user
+
+
+def _without_slot(session: Session, minutes: int = 210) -> str:
+    """A study of one block that the plan leaves without a slot: held at 15:45 on Thursday, it
+    ends after 18:00, the end of the hours of study (strict). Returns its id."""
+    seed(session)
+    hours = [{"start": "08:00", "end": "18:00"}]
+    ok_op(session, "set_condition", wanted=True, strict=True, category="study", ranges=hours)
+    study = ok_op(
+        session,
+        "create_event",
+        kind="study",
+        title="Chimie",
+        duration_minutes=minutes,
+        splittable=False,
+        deadline="2026-12-11",
+        start="2026-12-10T15:45",
+    )["activity"]["id"]
+    version = replan(session, FakeRouting(), NOW, TZ, reason="before")
+    assert version.summary["unplanned_minutes"].get(study) == minutes
+    return str(study)
+
+
+def test_a_changed_activity_still_without_a_slot_is_told(session: Session) -> None:
+    """Issue #87: an activity the request changes and that stays without a slot is told with its
+    minutes, in the preview and at the agreement, even when it already had none; it had no
+    session, none is said removed."""
+    study = _without_slot(session)
+    change = {
+        "name": "update_event",
+        "arguments": {"activity_id": study, "start": "2026-12-10T16:00"},
+    }
+    proposal, _, words = preview(session, [change])
+    status, told = agree(session, proposal)
+    assert status == "completed", told
+    for said in (words, told):
+        assert "Attention : « Chimie » : 210 min non planifiées" in said, said
+        assert "retirée" not in said, said
+
+
+def test_an_activity_without_a_slot_left_alone_is_not_told(session: Session) -> None:
+    """Issue #87: the request does not touch it, its preview does not repeat it."""
+    _without_slot(session)
+    _, _, words = preview(session, [{"name": "create_event", "arguments": CLUB}])
+    assert "Chimie" not in words, words
+
+
+def test_a_study_ending_with_the_hours_of_study_is_placed(session: Session) -> None:
+    """Issue #87: 135 min from 15:45 end at 18:00, the last minute allowed: placed there, and
+    nothing is told missing."""
+    study = _without_slot(session)
+    shorter = {"activity_id": study, "duration_minutes": 135, "start": "2026-12-10T15:45"}
+    proposal, _, words = preview(session, [{"name": "update_event", "arguments": shorter}])
+    assert "« Chimie » (135 min) le 10/12 à 15:45" in words, words
+    assert "Attention" not in words, words
+    assert agree(session, proposal)[0] == "completed"
+    (block,) = session.scalars(select(PlanItemRow).where(PlanItemRow.activity_id == study))
+    assert (block.start_at, block.end_at) == (at(10, 15, 45), at(10, 18))
+    longer = {"activity_id": study, "duration_minutes": 210}  # its session was in the plan
+    _, _, words = preview(session, [{"name": "update_event", "arguments": longer}])
+    assert "« Chimie » : 1 séance(s) retirée(s)" in words, words
+    assert "Attention : « Chimie » : 210 min non planifiées" in words, words
+
+
+def test_the_page_shows_a_changed_activity_still_without_a_slot(session: Session) -> None:
+    """Issue #87: made by hand in the page, the same change is shown before it is applied."""
+    study = _without_slot(session)
+    later = {"activity_id": study, "start": "2026-12-10T16:00"}
+    reply, applied = requests.submit(
+        context(session), [Change(name="update_event", arguments=later)]
+    )
+    assert reply.asks and applied is None
+    assert any("210 min non planifiées" in problem for problem in reply.problems)
+
+
+def test_an_undone_change_still_without_a_slot_is_told(session: Session) -> None:
+    """Issue #87: what an undo puts back is changed by the request too."""
+    study = _without_slot(session)
+    ctx = context(session)
+    assert run_operation(ctx, "update_event", {"activity_id": study, "start": "2026-12-10T16:00"})[
+        "ok"
+    ]
+    replan(session, FakeRouting(), NOW, TZ, reason="moved")
+    assert ctx.entry is not None
+    undo = {"name": "undo_change", "arguments": {"change_id": str(ctx.entry.change_id)}}
+    proposal, _, words = preview(session, [undo])
+    session.expire_all()  # read again from the database, as another call does
+    for said in (words, agree(session, proposal)[1]):
+        assert "Attention : « Chimie » : 210 min non planifiées" in said, said
+
+
+def test_a_training_still_without_a_slot_is_told_with_its_minutes(session: Session) -> None:
+    """Issue #87: not work either, an activity of one block is told with its minutes."""
+    seed(session)
+    window = {"window_start": "2026-12-09T10:00", "window_end": "2026-12-09T12:00"}
+    blocked = ok_op(  # over the class of Wednesday
+        session,
+        "create_event",
+        kind="training",
+        title="Gainage",
+        scheduling="flexible",
+        duration_minutes=60,
+        travel_to=False,
+        travel_back=False,
+        **window,
+    )["activity"]["id"]
+    replan(session, FakeRouting(), NOW, TZ, reason="before")
+    change = {"activity_id": blocked, "duration_minutes": 45}
+    _, _, words = preview(session, [{"name": "update_event", "arguments": change}])
+    assert "Attention : « Gainage » sans créneau possible (45 min)." in words, words

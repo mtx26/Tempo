@@ -526,7 +526,7 @@ def test_a_change_reports_its_concrete_effects_and_only_new_problems(
         **blocked,
     )
     first = ok(session, "plan_now")
-    assert first["new_problems"] == ["« Bloquée » sans créneau possible"]
+    assert first["new_problems"] == ["« Bloquée » sans créneau possible (120 min)"]
     training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
     if asked:
         moved = ok(

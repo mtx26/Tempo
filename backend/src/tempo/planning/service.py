@@ -24,7 +24,7 @@ Persistence rules:
 
 import math
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
@@ -1141,7 +1141,8 @@ def _publish_sessions(
     rows: dict[int, PlanItemRow] = {}
     for i, row in enumerate(mobile):
         if i not in matched:
-            removed.append(str(row.activity_id))
+            if row.version_id is not None:  # else placed by the request alone, in no plan yet
+                removed.append(str(row.activity_id))
             owner(row.activity_id).sessions.remove(row)
             continue
         item = fresh[matched[i]]
@@ -1354,12 +1355,14 @@ def publish(
     *,
     reason: str,
     requested: Requested,
+    written: Collection[str] = (),
 ) -> ScheduleVersion:
     """Publish a plan computed (``calculate``), now or earlier (a preview agreed: user's
     decision of 19/12, issue #2), under the rules of this module; ``requested``
     (``pending_replan``) is acknowledged once a valid plan is published. The summary keeps why
     it was published (``reason``, ``causes``, the ``request`` it answers) and the plan it
-    replaces (``previous``)."""
+    replaces (``previous``). An activity the request wrote (``written``) and still not planned is
+    told even when it already was not (issue #87)."""
     revision, causes = requested
     previous = active_version(session)
     previous_summary = {} if previous is None else previous.summary
@@ -1406,11 +1409,11 @@ def publish(
             new_unplanned={
                 activity: minutes
                 for activity, minutes in summary["unplanned_minutes"].items()
-                if minutes > unplanned_before.get(activity, 0)
+                if activity in written or minutes > unplanned_before.get(activity, 0)
             },
             new_unplaced_activities=sorted(
                 set(summary["unplaced_activities"])
-                - set(previous_summary.get("unplaced_activities", []))
+                - (set(previous_summary.get("unplaced_activities", [])) - set(written))
             ),
             new_issues=[
                 text

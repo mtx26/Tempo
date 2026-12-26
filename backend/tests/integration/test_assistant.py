@@ -731,7 +731,7 @@ def test_a_preview_keeps_the_new_problems_of_its_replan(session: Session) -> Non
         response(say("Prêt.")),
     )
     reply = assistant(llm).reply(ctx, "et si j'ajoutais ça mercredi ?", [])
-    assert "Attention : « Bloquée » sans créneau possible." in reply.text, reply.text
+    assert "Attention : « Bloquée » sans créneau possible (120 min)." in reply.text, reply.text
 
 
 def _absence_preview(session: Session, ctx: OpContext, day: int = 0) -> str:
