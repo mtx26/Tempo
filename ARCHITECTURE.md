@@ -2651,13 +2651,14 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 - **Calendrier modifiable (issue #77, à vérifier).** Testé par les commandes de l'entité et le
   contrat de l'API ; pas encore par le vrai formulaire, sur le téléphone. « Celui-ci et les suivants » est refusé pour une
   modification tant que l'opération perd des occurrences (#78). Un événement ajouté sur un jour
-  passé est enregistré comme fait (§5) et ne se supprime plus. Allonger une séance flexible en
+  passé est enregistré comme fait (§5) ; seule l'annulation de cet ajout l'enlève (§9). Allonger une séance flexible en
   cours est accepté sans effet visible sur le plan.
 - **Page « Tempo » (issue #77, à vérifier).** Essayée dans un Home Assistant réel jetable, au format
   d'un téléphone et d'un ordinateur, trajets simulés ; pas encore sur le vrai téléphone ni avec le
   plan de production. La page ne propose pas la récurrence, les notes, la journée entière ni les
   trajets : le calendrier et Lia les font. Si la réponse se perd, la page dit que le résultat est
-  inconnu et relit le planning.
+  inconnu et relit le planning. Au-delà de l'horizon du plan, un chevauchement n'ouvre pas
+  d'aperçu : il est signalé comme conflit quand sa date entre dans l'horizon.
 - **Aperçu publié tel quel (issue #2, ouverte).** Le `planned_at` d'un plan confirmé est
   l'heure de l'aperçu : la fraîcheur affichée et le recalcul périmé du worker se
   comptent depuis ce calcul (`planning/service.py:1172`, `:1263`). Défaut conservé :

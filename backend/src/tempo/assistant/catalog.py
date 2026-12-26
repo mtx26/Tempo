@@ -511,7 +511,8 @@ def activity_out(row: ActivityRow, done: Mapping[uuid.UUID, int] | None = None) 
 @operation(
     "list_activities",
     "Search activities (study, tasks, personal events, trainings, races) by period, kind or "
-    "title, with their sessions and, for study and tasks, the work done and left. Without "
+    "title, with their sessions and, for study and tasks, the work done and left; "
+    "unplanned_minutes: what the plan could not place. Without "
     "start: the upcoming ones and all the open work. Returns ids needed to modify them.",
     ActivitiesIn,
     mutates=False,
@@ -541,7 +542,16 @@ def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
         query = query.where(ActivityRow.source == body.source)
     rows = list(ctx.session.scalars(query))
     done = logged(ctx.session, [r.id for r in rows if r.kind in WORK_CATEGORIES])
-    return {"activities": [activity_out(r, done) for r in rows]}
+    version = active_version(ctx.session)
+    plan = {} if version is None else version.summary
+    left = plan.get("unplanned_minutes", {})
+    unplaced = plan.get("unplaced_activities", [])
+    found = []
+    for row in rows:
+        out = activity_out(row, done)
+        missing = left.get(out["id"]) or (row.duration_minutes if out["id"] in unplaced else None)
+        found.append(out | ({"unplanned_minutes": missing} if missing else {}))
+    return {"activities": found}
 
 
 @operation(

@@ -122,6 +122,7 @@ input, select { width: 100%; min-height: 48px; border: 1px solid var(--divider-c
 .line:first-child { border: 0; } .gone { text-decoration: line-through; color: var(--secondary-text-color); }
 .warn { border-color: var(--error-color); }
 .say { position: fixed; inset: auto 12px 12px; max-width: 616px; margin: auto; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 16px; border-radius: 12px; background: var(--primary-text-color); color: var(--card-background-color); z-index: 2; }
+#said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .say span { flex: 1; overflow-wrap: anywhere; } .say button { background: none; color: inherit; font-weight: 700; padding: 0 10px; }
 `;
 
@@ -133,7 +134,6 @@ const addDays = (day, count) => {
   date.setUTCDate(date.getUTCDate() + count);
   return date.toISOString().slice(0, 10);
 };
-const minutesBetween = (start, end) => Math.round((new Date(end) - new Date(start)) / 60000);
 
 class TempoPage extends HTMLElement {
   constructor() {
@@ -141,9 +141,11 @@ class TempoPage extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._view = "loading";
     this._shown = () => {
-      if (document.visibilityState === "visible" && this._view === "plan") this._load();
+      if (document.visibilityState === "visible" && this._view === "plan") this._refresh();
     };
     const root = this.shadowRoot;
+    // The spoken line stays the same element: a screen reader only tells what changes in it.
+    root.innerHTML = `<style>${STYLE}</style><div id="page"></div><p id="said" role="status"></p>`;
     root.addEventListener("click", (event) => {
       const button = event.target.closest("[data-a]");
       if (button && !button.disabled) this[`_do_${button.dataset.a}`](button.dataset.v);
@@ -226,6 +228,11 @@ class TempoPage extends HTMLElement {
     this._week = this._day = this._today();
     this._view = "loading";
     this._render();
+    await this._refresh();
+  }
+
+  // The places and the state of the journeys, then the planning.
+  async _refresh() {
     try {
       this._info = await this._hass.callWS({ type: "tempo/page" });
     } catch (error) {
@@ -259,21 +266,16 @@ class TempoPage extends HTMLElement {
     this._show("failed");
   }
 
-  // The work and trainings that did not fit, or that miss a length.
+  // The work and trainings that did not fit, as the plan says, or that miss a length.
   _loose() {
-    const end = Date.now() + this._info.horizon_days * 86400000;
-    const found = [];
-    for (const activity of this._open) {
-      if (activity.scheduling !== "flexible" || new Date(activity.window_start) > end) continue;
-      const placed = activity.sessions
-        .filter((session) => session.state === "planned")
-        .reduce((sum, session) => sum + minutesBetween(session.start, session.end), 0);
-      const work = WORK.includes(activity.kind);
-      const need = work ? activity.remaining_minutes : activity.sessions.length ? 0 : activity.duration_minutes;
-      if (activity.duration_minutes == null) found.push([activity, this._t.noLength]);
-      else if (need > placed) found.push([activity, `${this._long(need - placed)} ${this._t.left}`]);
-    }
-    return found;
+    const t = this._t;
+    return this._open
+      .filter((activity) => activity.scheduling === "flexible")
+      .filter((activity) => activity.unplanned_minutes || activity.duration_minutes == null)
+      .map((activity) => [
+        activity,
+        activity.duration_minutes == null ? t.noLength : `${this._long(activity.unplanned_minutes)} ${t.left}`,
+      ]);
   }
 
   // Why an element cannot be changed here, from what the backend says of it.
@@ -382,21 +384,24 @@ class TempoPage extends HTMLElement {
     const why = {};
     const now = this._wall(Date.now());
     const today = now.slice(0, 10);
+    const done = form.activity?.done_minutes || 0;
+    const { was } = form; // a deadline already short does not prevent another change
+    const kept = was && form.by === was.by && form.minutes === was.minutes && form.mode === was.mode;
+    const short = !kept && this._later(now, (form.minutes || 0) - done).slice(0, 10) > form.by;
     if (!form.title.trim() && (form.kind !== "study" || form.activity)) why.title = t.needTitle;
     if (form.allDay) return why;
     if (!(form.minutes > 0)) why.minutes = t.needLength;
     if (WORK.includes(form.kind)) {
-      if (form.by && form.by < today && form.by !== form.was?.by) why.by = t.pastDay;
+      if (form.by && form.by < today && form.by !== was?.by) why.by = t.pastDay;
+      else if (form.by >= today && short) why.by = t.tooShort;
       return why;
     }
     if (form.mode === "fixed") {
       if (!form.day || !form.time) why.start = t.needTime;
-      else if (form.activity && this._endOf(form) <= now) why.start = t.past;
+      else if (this._endOf(form) <= now) why.start = t.past;
     } else if (!form.by) why.by = t.needDay;
     else if (form.by < today) why.by = t.pastDay;
-    else if (form.by === today && this._later(now, form.minutes || 0).slice(0, 10) > today) {
-      why.by = t.tooShort;
-    }
+    else if (short) why.by = t.tooShort;
     return why;
   }
 
@@ -411,8 +416,18 @@ class TempoPage extends HTMLElement {
 
   // --- actions (data-a) ---
 
-  _do_retry() {
-    this._start();
+  // Only the state of the journeys: a form stays filled.
+  async _do_retry() {
+    if (this._view === "failed") {
+      await this._start();
+      return;
+    }
+    try {
+      this._info = await this._hass.callWS({ type: "tempo/page" });
+    } catch {
+      return; // still what is shown
+    }
+    this._render();
   }
 
   _do_day(day) {
@@ -446,6 +461,7 @@ class TempoPage extends HTMLElement {
     const next = Math.min(23, Number(now.slice(11, 13)) + 1);
     const time = day === now.slice(0, 10) && next > 14 ? `${next}:00` : "14:00";
     this._error = "";
+    this._say = null; // its « Undo » would leave the form
     this._form = { kind: "personal", title: "", mode: "fixed", day, time, minutes: 60, by: addDays(day, 3), place: "" };
     this._show("form", "[name=title]");
   }
@@ -466,11 +482,11 @@ class TempoPage extends HTMLElement {
       const { activities } = await this._read("list_activities", { start: item.start, end: item.end, kind: item.type });
       found = activities.find((activity) => activity.id === item.activity_id);
     } catch (error) {
+      this._busy = false;
       this._failed(error);
       return;
-    } finally {
-      this._busy = false;
     }
+    this._busy = false;
     if (!found) {
       this._say = { text: this._t.gone };
       this._show("plan");
@@ -503,6 +519,7 @@ class TempoPage extends HTMLElement {
       by: activity.window_end ? this._lastDay(activity.window_end) : "",
     };
     this._error = "";
+    this._say = null;
     this._form = { ...was, was, activity, kind: activity.kind, allDay: activity.all_day };
     this._show("form");
   }
@@ -632,13 +649,13 @@ class TempoPage extends HTMLElement {
     const again = last?.dataset?.a && `[data-a="${last.dataset.a}"][data-v="${last.dataset.v || ""}"]`;
     const history = this._view === "history";
     const ready = !["loading", "failed"].includes(this._view);
-    root.innerHTML = `<style>${STYLE}</style>
-      <div class="bar"><ha-menu-button></ha-menu-button><span>${history ? t.history : "Tempo"}</span>
+    root.querySelector("#page").innerHTML = `<div class="bar"><ha-menu-button></ha-menu-button><span>${history ? t.history : "Tempo"}</span>
       ${ready ? (history ? this._button("back", "", t.planning) : this._button("history", "", t.history)) : ""}</div>
       <main aria-busy="${Boolean(this._busy)}">
-      ${ready && !this._info.journeys ? `<div class="card warn" role="alert">${t.journeys} ${this._button("retry", "", t.retry, "flat")}</div>` : ""}
+      ${ready && !this._info.journeys ? `<div class="card warn">${t.journeys} ${this._button("retry", "", t.retry, "flat")}</div>` : ""}
       ${this[`_draw_${this._view}`]()}</main>
-      ${this._busy ? `<div class="say" role="status"><span>${t.working}</span></div>` : this._message()}`;
+      ${this._busy ? `<div class="say"><span>${t.working}</span></div>` : this._message()}`;
+    root.querySelector("#said").textContent = this._busy ? t.working : this._error || this._say?.text || "";
     const menu = root.querySelector("ha-menu-button");
     menu.hass = this._hass;
     menu.narrow = this._narrow;
@@ -659,12 +676,12 @@ class TempoPage extends HTMLElement {
   _message() {
     if (!this._say) return "";
     const { text, undo } = this._say;
-    return `<div class="say" role="status"><span>${esc(text)}</span>
+    return `<div class="say"><span>${esc(text)}</span>
       ${undo && this._info.journeys ? this._button("undo", undo, this._t.undo) : ""}${this._button("hush", "", this._t.ok)}</div>`;
   }
 
   _alert() {
-    return this._error ? `<p class="why" role="alert">${esc(this._error)}</p>` : "";
+    return this._error ? `<p class="why">${esc(this._error)}</p>` : "";
   }
 
   _draw_loading() {

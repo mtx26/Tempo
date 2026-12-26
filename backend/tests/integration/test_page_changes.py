@@ -129,7 +129,7 @@ def test_a_new_request_replaces_the_page_s_own(planned: Session) -> None:
     first, _ = make(planned, "create_event", title="Premier", **task)
     second, _ = make(planned, "create_event", title="Second", **task)
     assert "Second" in second.text and "Premier" not in second.text
-    with pytest.raises(OpError, match="n'attend pas ou plus"):
+    with pytest.raises(OpError, match="n'est plus à jour"):
         settle(page(planned), uuid.UUID(first.proposal_id))
     [waiting] = active_requests(page(planned))
     assert str(waiting.id) == second.proposal_id != first.proposal_id
@@ -137,6 +137,36 @@ def test_a_new_request_replaces_the_page_s_own(planned: Session) -> None:
     # Open on the user's screen, it is not told elsewhere; Claude's is.
     [told] = do(planned, "list_proposals")["proposals"]
     assert told["requested_by"] == "claude"
+
+
+def test_a_preview_out_of_date_applies_nothing(planned: Session) -> None:
+    task = {"kind": "task", "duration_minutes": 60}
+    shown, _ = make(planned, "create_event", title="Lessive", **task)
+    make(planned, "create_event", **FREE)  # another change, and its plan
+    second, _ = make(planned, "create_event", title="Lessive", **task)
+    do(planned, "update_event", activity_id=str(study(planned).activity_id), duration_minutes=300)
+    before = state(planned)
+    for proposal in (shown, second):  # replaced; the planning changed since
+        with pytest.raises(OpError, match="refais le changement"):
+            settle(page(planned), uuid.UUID(proposal.proposal_id))
+    assert state(planned) == before
+
+
+def test_a_change_without_a_plan_is_the_one_of_the_history(planned: Session) -> None:
+    _, change = make(planned, "create_reminder", message="Sac", at="2026-12-12T08:00")
+    assert str(change) == history(planned)[0]["id"]
+
+
+def test_what_the_plan_could_not_place(planned: Session) -> None:
+    by = "2026-12-08"
+    work: dict[str, Any] = {"kind": "study", "scheduling": "flexible"}
+    do(planned, "create_event", title="Énorme", duration_minutes=6000, deadline=by, **work)
+    far: dict[str, Any] = {"duration_minutes": 1200, "deadline": "2027-02-20"}
+    do(planned, "create_event", title="Lointain", **far, **work)
+    replan(planned, FakeRouting(), NOW, TZ, reason="test")
+    found = {a["title"]: a for a in do(planned, "list_activities")["activities"]}
+    assert 0 < found["Énorme"]["unplanned_minutes"] < 6000
+    assert "unplanned_minutes" not in found["Lointain"]  # its rest is placed later
 
 
 def test_a_refusal_changes_nothing(planned: Session) -> None:
@@ -203,7 +233,16 @@ def test_the_routes_make_show_and_decide(api: TestClient) -> None:
     path = f"/v1/changes/{shown['proposal_id']}"
     assert api.post(path, headers=AUTH).json()["status"] == "completed"
     again = api.post(path, headers=AUTH)
-    assert again.status_code == 422 and "n'attend pas ou plus" in again.json()["detail"]
+    assert again.status_code == 422 and "n'est plus à jour" in again.json()["detail"]
     wrong = {"changes": [{"name": "create_event", "arguments": {"title": ""}}]}
     refused = api.post("/v1/changes", json=wrong, headers=AUTH)
     assert refused.status_code == 422 and "title" in refused.json()["detail"]
+
+
+def test_a_service_cannot(database_url: str) -> None:
+    secret = "Xt5Rw9Kd2Mz7Qb4Hn8Vc3Lp6Gs1Yj0FeUa"
+    app = create_app(Settings(api_token=TOKEN, coachbox_token=secret, database_url=database_url))
+    change = {"changes": [{"name": "create_event", "arguments": FREE}]}
+    with TestClient(app) as client:
+        got = client.post("/v1/changes", json=change, headers={"Authorization": f"Bearer {secret}"})
+    assert got.status_code == 403

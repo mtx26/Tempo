@@ -686,7 +686,12 @@ def submit(ctx: OpContext, changes: list[Change]) -> tuple[Reply, uuid.UUID | No
 def settle(ctx: OpContext, proposal_id: uuid.UUID) -> tuple[Reply, uuid.UUID | None]:
     """The page's preview applied, with the change it makes in the history. One given up lapses,
     or is replaced (``submit``)."""
-    status, said = confirm(ctx, DecideIn(proposal_id=proposal_id, approve=True))
+    status: Decided = "obsolete"  # lapsed, or the planning changed since
+    said = ""
+    if any(r.id == proposal_id for r in active_requests(ctx)):
+        status, said = confirm(ctx, DecideIn(proposal_id=proposal_id, approve=True))
+    if status == "obsolete":
+        raise OpError("cet aperçu n'est plus à jour, rien n'est appliqué : refais le changement")
     if status != "completed":
         raise OpError(said)
     return Reply(said, status=status), None if ctx.entry is None else ctx.entry.change_id
@@ -763,6 +768,7 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
             raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
         effects += said
     execution.replay, execution.now = [], ctx.now
+    ctx.entry = execution.entry
     if not published:
         ctx.changed.extend(execution.changed)
         return _told(effects, {}, False)
@@ -777,7 +783,6 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     if not details["plan_changes"]:  # a re-plan alone: a line of the history too
         entry = audit(ctx.session, ctx.actor, "op:plan_now", "operation", "-")
         entry.words = _ended((effects or ["Recalcul du planning"])[0])
-    ctx.entry = execution.entry
     return _told(effects, result, plan != PlanIn())
 
 

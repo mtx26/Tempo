@@ -96,15 +96,13 @@ async def _answer(
 async def ws_page(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """What the forms need: the known places, the days planned, and whether a plan can be
-    computed now."""
+    """What the forms need: the known places, and whether a plan can be computed now."""
 
     async def command(coordinator: TempoCoordinator, _: dict[str, Any]) -> dict[str, Any]:
         client = coordinator.client
         report = await client.diagnostics()
         return {
             "places": [{"id": p["id"], "name": p["name"]} for p in await client.places()],
-            "horizon_days": (await client.context())["horizon_days"],
             "journeys": bool(report["motis"]["operational"]),
         }
 

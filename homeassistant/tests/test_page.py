@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
@@ -60,7 +63,7 @@ async def test_the_page_opens_with_what_its_forms_need(
 ) -> None:
     connection = await _send(hass, {"type": "tempo/page"})
     places = [{"id": p["id"], "name": p["name"]} for p in PLACES]  # never their position
-    answer = {"places": places, "horizon_days": 14, "journeys": True}
+    answer = {"places": places, "journeys": True}
     connection.send_result.assert_called_once_with(1, answer)
 
 
@@ -146,3 +149,15 @@ async def test_a_failure_says_which(
     aioclient_mock.post(CHANGES, **answer)
     change = {"type": "tempo/submit", "name": "create_event", "arguments": {}}
     (await _send(hass, change)).send_error.assert_called_once_with(1, code, message)
+
+
+NODE = shutil.which("node")
+
+
+@pytest.mark.skipif(NODE is None, reason="needs Node.js")
+def test_the_page_s_script() -> None:
+    script = Path(__file__).with_name("page.test.mjs")
+    run = subprocess.run(  # noqa: S603
+        [str(NODE), "--test", str(script)], capture_output=True, text=True
+    )
+    assert run.returncode == 0, run.stdout

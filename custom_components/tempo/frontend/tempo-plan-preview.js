@@ -88,7 +88,7 @@ class TempoPlanPreview extends HTMLElement {
     if (!rows.length) {
       const empty = document.createElement("li");
       empty.className = "empty";
-      empty.textContent = "Journée libre";
+      empty.textContent = /^fr/i.test(this._hass?.locale?.language) ? "Journée libre" : "Free day";
       list.append(empty);
     }
     section.append(list);

@@ -245,6 +245,7 @@ profile.
   whole work » and « Give up this work ».
 - **Preview.** A change is applied at once, unless another item moves, Tempo chose a time, or the
   plan gets a new problem: the page then shows the days before and after, to apply or correct.
+  An overlap beyond the days planned (14 by default) is only told when its day comes within them.
 - **History.** Each change, who made it and when, with *Undo*. If a later change touched the same
   item, undo that one first: the page names it.
 
