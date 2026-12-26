@@ -77,6 +77,7 @@ def _view(row: ActivityRow) -> dict[str, Any]:
         "summary": row.title,
         "place_id": row.place_id,
         "room": row.room,
+        "all_day": row.all_day,
     }
 
 
@@ -178,6 +179,7 @@ class _ChangeLog:
                     "summary": view["summary"],
                     "location": None if place is None else place.name,
                     "room": view["room"],
+                    "all_day": view["all_day"],
                 }
         self.changes.append(entry)
 
@@ -370,9 +372,9 @@ def sync_feed(
 ) -> SyncRun:
     """Reconcile ``feed`` (``apply_ics_sync``) and tell the user, under the name ``label``: a
     suspect import, the changes of the coming days, the skipped items (never dropped
-    silently) and the unknown places. A new plan is asked for a change told or starting before
-    ``until`` (``planning.service.read_until``: past changes count too, the day's residence
-    change is the end of its last class)."""
+    silently) and the unknown places. A new plan is asked for a change the calculation reads
+    (``_planned``), told or starting before ``until`` (``planning.service.read_until``: past
+    changes count too, the day's residence change is the end of its last class)."""
     run, changes = apply_ics_sync(
         session, feed, imported, window, now=now, kind=kind, emptied=emptied
     )
@@ -387,16 +389,25 @@ def sync_feed(
         )
     elif changes:
         soon = [line for c in changes if (line := _told(c, now, tz))]
+        planned = any(
+            _planned(c) and (_told(c, now, tz) or _starts_before(c, until)) for c in changes
+        )
         if soon:
             notify(
                 session,
                 "ics_changed",
                 f"{label} modifié",
-                " ; ".join(soon) + ". Le planning d'étude et les trajets sont recalculés ; "
-                "les éléments commencés restent en place.",
+                " ; ".join(soon)
+                + "."
+                + (
+                    " Le planning d'étude et les trajets sont recalculés ; "
+                    "les éléments commencés restent en place."
+                    if planned
+                    else ""
+                ),
                 f"ics_changed:{run.id}",
             )
-        if soon or any(_starts_before(c, until) for c in changes):
+        if planned:
             request_replan(session, now, "ics")
     for warning in [*imported.warnings, *imported.skipped]:
         notify(session, "ics_warning", f"{label} : élément à vérifier", warning, f"icsw:{warning}")
@@ -435,6 +446,16 @@ def _ask_locations(
             subject={"type": "location", "feed": feed, "text": written},
         )
     resolve_absent(session, ("question",), asked, now, f"location:{feed}:")
+
+
+def _planned(change: dict[str, Any]) -> bool:
+    """A calculation reads what it changes: never an all-day event, informative, nor a room
+    alone (the title says how late the user may be, ``class_late_allowed``)."""
+    if all(v["all_day"] for v in (change.get("before"), change.get("after")) if v):
+        return False
+    return change["change"] != "changed" or not {"room", "recurrence_id"}.issuperset(
+        change["fields"]
+    )
 
 
 def _starts_before(change: dict[str, Any], until: datetime) -> bool:

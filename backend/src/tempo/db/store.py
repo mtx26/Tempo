@@ -685,7 +685,7 @@ def attended(
 ) -> list[tuple[ActivityRow, datetime, datetime]]:
     """The active fixed activities (classes included) overlapping ``[start, end)``, at the
     times the user attends them (``ActivityRow.attended``): a class declared absent is left
-    out."""
+    out, as is an informative all-day event."""
     rows = session.scalars(
         select(ActivityRow).where(
             ActivityRow.status == "active",
@@ -694,7 +694,9 @@ def attended(
             ActivityRow.earliest_start_at < end,
         )
     )
-    return [(row, *times) for row in rows if (times := row.attended()) is not None]
+    return [
+        (row, *times) for row in rows if row.blocks_time() and (times := row.attended()) is not None
+    ]
 
 
 def base_locations(session: Session, directory: PlaceDirectory) -> list[BaseLocation]:

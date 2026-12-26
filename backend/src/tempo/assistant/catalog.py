@@ -831,7 +831,8 @@ def explain_plan(ctx: OpContext, _: NoInput) -> dict[str, Any]:
         out["unplanned_minutes"] = {
             titles.get(k, k): v for k, v in plan.get("unplanned_minutes", {}).items()
         }
-        out["deadline_misses"] = [titles.get(k, k) for k in plan.get("deadline_misses", [])]
+        for name in ("deadline_misses", "behind_regular_pace"):
+            out[name] = [titles.get(k, k) for k in plan.get(name, [])]
         out["deadline_capacity"] = {
             titles.get(k, k): v for k, v in (plan.get("deadline_capacity") or {}).items()
         }

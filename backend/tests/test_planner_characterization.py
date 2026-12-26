@@ -530,10 +530,20 @@ def test_a_passed_deadline_is_a_missed_deadline_with_its_work_left() -> None:
     assert outcome.deadline_misses == ["task-x"] and outcome.unplaced_activities == ["task-x"]
 
 
-def test_no_answer_issue_when_the_solver_gives_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No solution in the time limit is inconclusive: no plan (``result`` None), the status
-    ``no_solution``, the issue without subject."""
-    monkeypatch.setattr(cp_model.CpSolver, "solve", lambda self, *a, **k: cp_model.UNKNOWN)
+@pytest.mark.parametrize(
+    ("status", "cause"),
+    [
+        (cp_model.UNKNOWN, "calcul arrêté par le temps imparti, sans conclusion"),
+        (cp_model.INFEASIBLE, "erreur de Tempo pendant le calcul (INFEASIBLE)"),
+        (cp_model.MODEL_INVALID, "erreur de Tempo pendant le calcul (MODEL_INVALID)"),
+    ],
+)
+def test_no_answer_issue_when_the_solver_gives_none(
+    monkeypatch: pytest.MonkeyPatch, status: Any, cause: str
+) -> None:
+    """No plan (``result`` None), the status ``no_solution``, the issue without subject and its
+    real cause: the time limit only when it was reached (issue #60)."""
+    monkeypatch.setattr(cp_model.CpSolver, "solve", lambda self, *a, **k: status)
     outcome = plan(
         data(commitments=[lecture(8, 10, 12)], demands=[study("a", "a", 60, at(8, 23, 59))]),
         FakeRouting(),
@@ -541,9 +551,7 @@ def test_no_answer_issue_when_the_solver_gives_none(monkeypatch: pytest.MonkeyPa
     assert outcome.status is OutcomeStatus.NO_SOLUTION and outcome.result is None
     (issue,) = outcome.issues
     assert (issue.code, issue.subject) == ("no_answer", "")
-    assert issue.text.startswith(
-        "Aucune réponse du solveur dans le temps imparti (UNKNOWN) : non concluant"
-    )
+    assert issue.text.startswith(cause)
     assert outcome.travel == []
 
 

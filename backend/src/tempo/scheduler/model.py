@@ -375,7 +375,8 @@ class PlanStatus(StrEnum):
     PARTIAL = "partial"
     """A feasible plan exists but something could not be placed (reported)."""
     NO_SOLUTION = "no_solution"
-    """The solver produced no plan in its time (inconclusive); nothing new is proposed."""
+    """The solver produced no plan: its time over (inconclusive), or a defect of the model
+    (``solver_status``); nothing new is proposed."""
 
 
 @dataclass(frozen=True, slots=True)

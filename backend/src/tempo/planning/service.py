@@ -1324,7 +1324,7 @@ def calculate(
     }
     return {
         "summary": summary,
-        "solver_status": (result.solver_status if result else "")[:20],
+        "solver_status": outcome.measures.get("solver_status", "")[:20],
         "placed": sorted(r.activity_id for r in loaded.data.activities),
         "sessions": []
         if result is None
@@ -1459,9 +1459,7 @@ def publish(
             )
         resolve_absent(session, ("deadline",), {f"deadline:{a}" for a in misses}, now)
     else:
-        reason_text = "; ".join(summary["violations"]) or (
-            "calcul inconclusif dans le temps imparti (ce n'est pas une impossibilité)"
-        )
+        reason_text = "; ".join(summary["violations"] or summary["issues"])
         notify(
             session,
             "plan_rejected",

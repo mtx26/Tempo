@@ -912,7 +912,9 @@ Diagramme d'activité : [D06](docs/model/behaviour.md#d06--synchronisation-of-th
   supprimé, sinon tout ce qui diffère, ancienne valeur → nouvelle : titre, heures, lieu, salle
   (issue #38, décision de l'utilisateur du 20/12 confirmée le 22/12 : tout changement est
   annoncé, sans règle particulière ; `ics_repository._told`). Une synchronisation ne demande un
-  recalcul que pour un changement annoncé, ou si l'ancienne ou la nouvelle heure d'un cours
+  recalcul que pour un changement que le calcul lit (`ics_repository._planned` : jamais un
+  événement sur la journée entière, informatif, ni une salle seule ; un titre compte, il dit si
+  le retard est toléré ; issue #60), annoncé, ou si l'ancienne ou la nouvelle heure d'un cours
   changé commence avant la limite de ce que le calcul lit (`planning.service.read_until` : la
   fin du jour de l'horizon, ou de la dernière échéance d'une activité flexible que le calcul
   lit, si elle est plus loin ; un cours déjà passé compte, il fixe le changement de résidence de
@@ -1743,7 +1745,10 @@ porte `reason` (qui l'a lancé : `requested`, `stale`, `assistant`… ; `nightly
 0.39.1), `causes` (les
 motifs de la demande lue, absents sans demande), `solver_status`, `objective`, `bound` (meilleure
 borne prouvée), `prepared_seconds` (du début du calcul au solveur, trajets compris) et
-`solver_seconds`, réponse du solveur absente comprise (issue #9). L'unité est le calcul : un plan
+`solver_seconds`, réponse du solveur absente comprise (issue #9). Un calcul sans plan dit sa cause
+réelle (issue `no_answer`, l'avis de rejet et l'erreur d'un aperçu la reprennent) : le temps imparti
+écoulé (`UNKNOWN`), sans conclusion, ou, pour tout autre statut, une erreur de Tempo, puisque
+tout élément du modèle est facultatif (issue #60). L'unité est le calcul : un plan
 rejeté, ou une demande arrivée pendant le calcul, garde ses motifs pour l'essai suivant, qui les
 audite de nouveau.
 
@@ -1827,10 +1832,18 @@ minute de plus n'est laissée non placée (`solver._Builder._dominance`).
 | Condition voulue souple non tenue | poids (15 000 par défaut) + 10 par minute d'écart à la plage la plus proche, entre jours aussi | `PREFERRED_WEIGHT`, `CONDITION_PER_MINUTE` |
 | Lumière du jour, entraînement dehors | 30 000 + 10 par minute d'écart (condition voulue du jour) | `DAYLIGHT_WEIGHT` ; plus forte que l'heure souhaitée |
 | Condition évitée souple touchée | poids + 10 par minute de chevauchement | « plutôt pas » |
-| Stabilité | 4 000 / (jours d'avance + 1) + décalage, borné à 25 h (un même jour local, changement d'heure compris ; décision du 01/12) | demain 2 000, dans une semaine ~500 |
+| Stabilité | poids 4 000 / (jours d'avance + 1), décalage poids / 240 par minute (au moins 1) ; deux formules, ci-dessous | `STABILITY_COST` : demain 2 000, dans une semaine ~500 |
 | Au-delà de la part quotidienne régulière | 1 par minute | répartition jusqu'à l'échéance ; plus faible que la longueur des séances : une séance de la durée préférée n'est pas coupée en plus courtes pour égaliser les jours, tant qu'elle fait moins de 200 min (issue #47) |
 | Même activité rapprochée / pause manquée / séance plus courte que le maximum | 400 / 150 / 100 | par séance d'une activité découpée (`SAME_ACTIVITY_COST`) |
 | Séance plus courte que la moitié du maximum | 200 de plus | `BRIEF_SESSION_COST` : plus qu'une séance courte, donc un reste court est partagé plutôt que laissé seul |
+
+Le coût d'un déplacement a deux formules, un écart constaté et non choisi (issue #40) :
+
+- séance à début énuméré (`solver._slot_cost`) : déplacée, elle paie le poids **et** le décalage,
+  même d'un jour à l'autre ;
+- séance d'une famille (`solver._add_stability`) : déplacée dans son jour local, elle paie le
+  moins cher **des deux** : le décalage (atteint le poids vers 4 h) ou le poids ; mise un autre
+  jour, d'une autre durée ou retirée, le poids **seul**.
 
 La somme des préférences et de la stabilité reste inférieure au coût de laisser une minute
 de plus non planifiée, quels que soient les poids des conditions : le poids du placement est
@@ -1936,7 +1949,7 @@ points, questions et alertes de charge).
 **Situations et statuts** (`summary.status`) : `complete` (tout est placé, tous les trajets
 trouvés par MOTIS, aucune question en attente) ; `partial` (travail ou activité non placé,
 trajet impossible, question ouverte : détail dans le résumé) ; `no_solution` (solveur sans
-réponse dans son temps : inconclusif, l'ancien plan reste) ; `invalid` (violation : rien n'est
+plan : temps écoulé, inconclusif, ou erreur du modèle ; l'ancien plan reste) ; `invalid` (violation : rien n'est
 publié). Échéance impossible : la partie réalisable est planifiée, `deadline_misses` et
 `deadline_capacity` (minutes nécessaires et libres) l'expliquent ; Lia propose une nouvelle
 échéance et la simule (`update_event` puis `plan_now` `dry_run`). Une échéance déjà passée
@@ -2707,8 +2720,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
   cours retiré, la source ne le dit pas (§4, `class_changes`).
 - **Changements de cours.** `class_changes` ne garde que le dernier changement par cours : une
   salle qui change après un déplacement remplace celui-ci, et `previous_start` vaut alors la
-  nouvelle heure (`planning/views.py:547-563`). À vérifier : un changement de salle ou de
-  titre seul demande un recalcul, bien que le planificateur ne lise ni l'un ni l'autre.
+  nouvelle heure (`planning/views.py:547-563`).
 - **LOCATION d'un cours coupée au premier point** (§6, `ics_repository.buildings`, cours
   seulement) : une adresse abrégée (« Av. … ») devient « Av » et le cours reste sans lieu,
   avec sa question (accepté par l'utilisateur le 04/12 : les lieux de l'agenda de l'université
