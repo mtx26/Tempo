@@ -22,7 +22,7 @@ from tempo.db.models import (
     NotificationRow,
     PlaceRow,
 )
-from tempo.db.store import place_directory, residence_alternation
+from tempo.db.store import place_directory, replan_state, residence_alternation
 from tempo.planning.service import build_input, replan
 from tempo.planning.views import schedule_items
 from tempo.worker.jobs import reminders_job, series_job
@@ -248,7 +248,7 @@ def test_every_change_of_a_class_is_told_with_what_differs(
     )
     assert sync_classes(sessions, feed(other_room), NOW + timedelta(hours=2), TZ)["changed"] == 1
     assert last_told(sessions).startswith(
-        "« Analyse II » du 08/12 10:00 : Auditoire A.1 → Auditoire A.2. "
+        "« Analyse II » du 08/12 10:00 : Auditoire A.1 → Auditoire A.2."
     )
     with sessions() as s:
         assert [(row.place_id, row.room) for row in class_rows(s)] == [("campus", "Auditoire A.2")]
@@ -274,6 +274,48 @@ def test_an_occurrence_its_series_only_renumbers_is_not_told(
     counts = sync_classes(sessions, feed(weekly), NOW + timedelta(hours=1), TZ)
     assert (counts["changed"], counts["added"]) == (1, 1)
     assert changes_told(sessions) == told
+
+
+def test_only_a_change_the_calculation_reads_asks_for_a_new_plan(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #60: a room alone and an all-day event are told, without a new plan; a title (how
+    late the user may be), a place, a time, an all-day event given hours ask for one."""
+    configure(sessions)
+    times = ("a@u", "20261208T100000", "20261208T120000")
+    room = vevent(*times, location="Auditoire A.2")
+    titled = vevent(*times, summary="Examen d'analyse", location="Auditoire A.2")
+    placed = vevent(*times, summary="Examen d'analyse", location="Ailleurs")
+    day = {"start": date(2026, 12, 9), "end": date(2026, 12, 10)}
+    hours = vevent("h@u", "20261209T090000", "20261209T100000", summary="Férié", location="")
+    renamed, holiday = {**hours, **day}, {**hours, **day, "summary": "Congé"}
+    replanned = " Le planning d'étude et les trajets sont recalculés"
+    asked = None
+    for step, (events, expected) in enumerate(
+        [
+            ([ANALYSE], True),
+            ([room], False),
+            ([titled], True),
+            ([placed], True),
+            ([placed, holiday], False),
+            ([placed, renamed], False),
+            ([placed, hours], True),
+            ([placed, renamed], True),
+            ([placed], False),
+            ([], False),  # read empty: suspect, nothing applied
+            ([LABO], True),
+        ]
+    ):
+        told = changes_told(sessions)
+        sync_classes(sessions, feed(*events), NOW + timedelta(minutes=step), TZ)
+        with sessions() as s:
+            revision = replan_state(s).revision
+        assert (revision != asked) is expected, step
+        if changes_told(sessions) > told:
+            assert (replanned in last_told(sessions)) is expected, step
+        else:
+            assert events == [], step
+        asked = revision
 
 
 def test_a_room_read_for_the_first_time_is_no_change(sessions: sessionmaker[Session]) -> None:

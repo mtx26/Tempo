@@ -18,7 +18,8 @@ planner: the chain of journeys (``route_outings``), the conclusion and the valid
 Status: ``complete`` only when all work and activities are placed, every journey is routed and
 nothing waits for the user; ``partial`` when something is missing (an impossible journey or an
 unreachable planned location included), reported or asked; ``no_solution`` when the solver gave
-no answer in its time (inconclusive, the previous plan stays); ``invalid`` on violations.
+no plan (its time over, or a defect of the model: the previous plan stays); ``invalid`` on
+violations.
 """
 
 import functools

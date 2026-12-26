@@ -314,6 +314,7 @@ def test_pace_alert_is_not_reopened_by_every_recalculation(session: Session) -> 
         n for n in session.scalars(select(NotificationRow)) if n.dedupe_key.startswith("pace:")
     ]
     assert alerts, "scenario must raise a pace alert"
+    assert ok(session, "explain_plan")["active_plan"]["behind_regular_pace"] == ["Mémoire"]
     for alert in alerts:
         alert.acknowledged_at = NOW  # the user has read it
     session.flush()

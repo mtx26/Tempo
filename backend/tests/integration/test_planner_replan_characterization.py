@@ -296,6 +296,8 @@ def test_no_answer_from_the_solver_rejects_the_attempt_and_keeps_the_previous_pl
     assert previous.state == "active"
     (rejected,) = (n for n in session.scalars(select(NotificationRow)) if n.kind == "plan_rejected")
     assert rejected.resolved_at is None
+    assert "calcul arrêté par le temps imparti" in rejected.message
+    assert attempt.solver_status == "UNKNOWN"
     assert class_trip(session)["status"] == "routed"
     monkeypatch.undo()  # #59: the next published plan ends that notice
     assert replan(session, FakeRouting(), NOW + timedelta(minutes=9), TZ, reason="ok").state == (

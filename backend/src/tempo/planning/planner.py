@@ -1324,11 +1324,13 @@ def plan(data: PlanningInput, routing: Routing) -> PlanningOutcome:
     if result.prepared_seconds is not None:  # measured from the start, journeys included (#9)
         result = replace(result, prepared_seconds=result.prepared_seconds + ready - began)
     if result.status is PlanStatus.NO_SOLUTION:
+        # Every item is optional: any other status than the time over is a defect of the model.
         answer = Issue(
             "no_answer",
             "",
-            f"Aucune réponse du solveur dans le temps imparti ({result.solver_status}) : non "
-            "concluant, pas une preuve d'impossibilité ; le plan précédent est conservé",
+            "calcul arrêté par le temps imparti, sans conclusion (ce n'est pas une impossibilité)"
+            if result.solver_status == "UNKNOWN"
+            else f"erreur de Tempo pendant le calcul ({result.solver_status})",
         )
         return PlanningOutcome(
             OutcomeStatus.NO_SOLUTION,

@@ -80,8 +80,7 @@ from tempo.scheduler.model import (
 from tempo.timeutil import Interval, utc
 
 # --- objective weights ---------------------------------------------------------------------
-# Leaving work unplanned dominates every preference an item can accumulate (checked in
-# tests/test_scheduler_weights.py), so a preference never makes something unplanned.
+# The scale and its reasons: ARCHITECTURE.md §8.
 
 type Span = tuple[int, int]
 
@@ -1782,7 +1781,6 @@ def solve(
     if stopper.reached and status == cp_model.FEASIBLE:
         status_name = "OPTIMAL_BY_BOUND"
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        # Every item is optional: no answer means the time limit was hit (inconclusive).
         return PlanResult(
             status=PlanStatus.NO_SOLUTION,
             sessions=list(problem.fixed),
