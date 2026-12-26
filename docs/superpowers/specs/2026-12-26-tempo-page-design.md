@@ -1,6 +1,6 @@
 # A Tempo page in Home Assistant — design
 
-Status: waiting for the user's approval (issues #77 part B and #80).
+Status: approved by the user on 26/12/2026 (issues #77 part B and #80).
 
 ## Why
 
@@ -68,9 +68,19 @@ as a preview; it is applied at once with that same plan unless:
 2. Tempo chose a time in this change: a movable activity, work, a session placed elsewhere;
 3. the plan has a new problem: overlap, late journey, work that no longer fits.
 
-**When the plan cannot be computed** (journeys unavailable, no valid plan in time), the change is
-saved without a preview, as the calendar form does, and the page says that the plan will follow; the
-worker computes it as soon as it can. *Proposed, for the user to confirm.*
+## What would be refused
+
+Decided by the user (26/12): the page handles beforehand what is known to be refused.
+
+- The form does not offer a refused choice, or says why next to the field and keeps Save disabled:
+  a missing title or length, a time already past, an end before the start, a deadline before the
+  work can fit, an element that cannot be edited, a change that cannot be undone (with the one to
+  undo first).
+- The backend keeps the rules: the page shows what the backend says of each element and does not
+  write them a second time. A refusal nobody could foresee is shown in the form, which stays filled.
+- When the plan cannot be computed (journeys unavailable), the page says so as soon as it opens and
+  Save is disabled. If this happens while saving, nothing is changed and the form stays filled.
+  *My reading of the user's answer: no change is saved without its plan.*
 
 ## Undo
 
@@ -122,6 +132,7 @@ worker computes it as soon as it can. *Proposed, for the user to confirm.*
 - The three cases that open the preview, and journeys left out of them.
 - The « Without a time » list, which the mock-up does not show.
 - What « the same element » is.
+- No save from the page while the plan cannot be computed; the calendar form still accepts one.
 - One line for a whole request; no « redo »; places, residences and settings not undone.
 - Recurrence, notes, all-day events and journeys are not in the page yet: the calendar form and
   Lia do them.
