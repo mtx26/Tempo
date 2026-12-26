@@ -61,7 +61,7 @@ The schema starts at revision 0037, a single step that creates the whole schema
 | 0046 | Deletes the `job_run` row of the `ics_sync` job and the `ics_url` setting: the worker no longer reads an iCal feed. The classes it imported stay. | Nothing is restored. | 0.39.0 |
 | 0047 | Deletes the stored daylight conditions of outdoor trainings and their `daylight` source: the planner reads the daylight at each calculation. | The source is allowed again; nothing is restored. | 0.40.0 |
 | 0048 | Gives the split activities and series that carried the former default (no shortest session, stored as 1 minute) the new one, 30 minutes. | Back to 1 minute for those at 30 (one asked for at exactly 30 is not told apart). | 0.41.0 |
-| 0049 | Keeps what each change writes, to undo it (`change_row`, trigger `record_change`). Changes made before it are shown in the history but cannot be undone; going back drops what was kept. |
+| 0049 | Adds `change_row` and the trigger `record_change`, which keep what each change writes, to undo it, and four columns to `audit_entry`. Changes made before it are shown in the history but cannot be undone. | Drops them: the changes made meanwhile can no longer be undone. | 0.43.0 |
 
 **Databases older than 0037.** Nothing runs for a database already at 0037, and an empty
 database gets the same schema and rows as the 37 former migrations in one step. A database

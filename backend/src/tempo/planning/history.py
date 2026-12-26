@@ -17,8 +17,15 @@ from sqlalchemy import and_, bindparam, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from tempo.db.models import ActivityRow, AuditEntry, Base, ChangeRow, RecurrenceSeriesRow
-from tempo.domain.ops import DomainError, delete_activity, expand_series
+from tempo.db.models import (
+    ActivityRow,
+    AuditEntry,
+    Base,
+    ChangeRow,
+    PlanItemRow,
+    RecurrenceSeriesRow,
+)
+from tempo.domain.ops import DomainError, delete_activity, update_series
 
 ORDER = (
     "recurrence_series",
@@ -69,9 +76,16 @@ class Line:
         return self.recorded and self.undo_first is None and self.entries[0].undone_at is None
 
 
-def lines(session: Session, limit: int, before: datetime | None = None) -> tuple[list[Line], bool]:
+def lines(
+    session: Session,
+    limit: int,
+    before: datetime | None = None,
+    *,
+    preparing: uuid.UUID | None = None,
+) -> tuple[list[Line], bool]:
     """The last ``limit`` changes made before ``before``, newest first, and whether there are
-    older ones. What Tempo does by itself (re-plans, departures) is not a change."""
+    older ones. What Tempo does by itself (re-plans, departures) is not a change, nor is what
+    the turn is ``preparing``, undone at its end."""
     key = func.coalesce(AuditEntry.change_id, AuditEntry.id)
     shown = or_(
         and_(AuditEntry.action.startswith("op:"), AuditEntry.action.not_in(SILENT)),
@@ -87,6 +101,8 @@ def lines(session: Session, limit: int, before: datetime | None = None) -> tuple
     at = func.max(AuditEntry.at)
     said = or_(AuditEntry.words.is_(None), AuditEntry.words != "")  # "": it changed nothing
     page = select(key).where(shown, said).group_by(key).order_by(at.desc(), key).limit(limit + 1)
+    if preparing is not None:
+        page = page.where(key != preparing)
     if before is not None:
         page = page.having(at < before)
     found = list(session.scalars(page))
@@ -144,18 +160,23 @@ def _states(row: ChangeRow) -> Iterable[dict[str, Any]]:
 
 
 def _elements(session: Session, rows: Iterable[ChangeRow]) -> set[str]:
-    """The elements these rows belong to: an activity with its conditions, attendance, sessions
-    and work; a series created takes with it the occurrences it has now."""
+    """The elements these rows belong to: an activity with its conditions (those placed after it
+    too), attendance, sessions, work and reminders; a series with every occurrence it has now,
+    those the worker added since included."""
     found: set[str] = set()
-    created: list[str] = []
+    series: set[str] = set()
     for row in rows:
         for state in _states(row):
             own = state.get("activity_id") if row.table_name in OF_ACTIVITY else None
             found.add(str(own or state[KEYS.get(row.table_name, "id")]))
-        if row.table_name == "recurrence_series" and row.before is None and row.after:
-            created.append(row.after["id"])
-    if created:
-        occurrences = select(ActivityRow.id).where(ActivityRow.series_id.in_(created))
+            if row.table_name == "recurrence_series":
+                series.add(state["id"])
+            elif row.table_name == "reminder" and state["target_id"]:
+                found.add(state["target_id"])
+            elif row.table_name == "slot":
+                found |= {r["after"] for r in state["ranges"] if r.get("after")}
+    if series:
+        occurrences = select(ActivityRow.id).where(ActivityRow.series_id.in_(series))
         found |= {str(value) for value in session.scalars(occurrences)}
     return found
 
@@ -173,10 +194,11 @@ def _periods(rows: Iterable[ChangeRow]) -> list[tuple[datetime, datetime]]:
 # --- undo ---
 
 
-def undo(session: Session, change_id: uuid.UUID, *, actor: str, now: datetime) -> None:
+def undo(session: Session, change_id: uuid.UUID, *, actor: str, now: datetime) -> list[AuditEntry]:
     """Put back what the change wrote and mark its entries undone. Inside the savepoint of its
-    operation: everything or nothing."""
-    entries = list(session.scalars(select(AuditEntry).where(AuditEntry.change_id == change_id)))
+    operation: everything or nothing. Returns its entries."""
+    made = select(AuditEntry).where(AuditEntry.change_id == change_id).order_by(AuditEntry.at)
+    entries = list(session.scalars(made))
     if any(entry.undone_at is not None for entry in entries):
         raise DomainError("ce changement est déjà annulé")
     rows = list(
@@ -191,7 +213,7 @@ def undo(session: Session, change_id: uuid.UUID, *, actor: str, now: datetime) -
             f"le même élément a changé depuis : annulez d'abord « {words(session, later)} »"
         )
     try:
-        _put_back(session, rows, min(entry.at for entry in entries), now)
+        _put_back(session, rows, now)
     except IntegrityError as exc:  # a place deleted since, for instance
         raise DomainError("impossible : un élément dont il dépend n'existe plus") from exc
     session.execute(
@@ -200,6 +222,7 @@ def undo(session: Session, change_id: uuid.UUID, *, actor: str, now: datetime) -
         .values(undone_at=now, undone_by=actor)
     )
     session.expire_all()  # read again: the rows were written without the ORM
+    return entries
 
 
 def recorded(session: Session, change_id: uuid.UUID) -> bool:
@@ -218,7 +241,7 @@ def words(session: Session, change_id: uuid.UUID) -> str:
     return " ".join(filter(None, said)).rstrip(".")
 
 
-def _put_back(session: Session, rows: list[ChangeRow], made: datetime, now: datetime) -> None:
+def _put_back(session: Session, rows: list[ChangeRow], now: datetime) -> None:
     first: dict[tuple[str, str], dict[str, Any] | None] = {}
     last: dict[tuple[str, str], dict[str, Any] | None] = {}
     for row in rows:
@@ -236,13 +259,33 @@ def _put_back(session: Session, rows: list[ChangeRow], made: datetime, now: date
         if before is None:
             continue
         if after is None:
+            if table == "plan_item":  # the plan that published it may be purged since
+                before = {**before, "version_id": None}
             _write(session, table, before, insert=True)
-        elif changed := {k: v for k, v in before.items() if after.get(k) != v}:
+            continue
+        changed = {k: v for k, v in before.items() if after.get(k) != v}
+        if table == "plan_item" and _moved(session, value, after):
+            changed = {k: v for k, v in changed.items() if k not in ("start_at", "end_at")}
+        if changed:
             _write(session, table, changed, insert=False, value=value)
     session.expire_all()
     for table, value in keys:
         if table == "recurrence_series" and first[table, value] is not None:
-            _follow(session, uuid.UUID(value), made, now)
+            series = session.get(RecurrenceSeriesRow, uuid.UUID(value))
+            if series is not None and series.ended_at is None:
+                # The occurrences the worker added since follow the series as it was; those
+                # still to add are the worker's.
+                update_series(session, series, {}, now)
+
+
+def _moved(session: Session, value: str, left: dict[str, Any]) -> bool:
+    """Whether a session is no longer at the time the change left it: a re-plan moved it since,
+    and the next one places it."""
+    row = session.get(PlanItemRow, uuid.UUID(value))
+    return row is not None and (row.start_at, row.end_at) != (
+        datetime.fromisoformat(left["start_at"]),
+        datetime.fromisoformat(left["end_at"]),
+    )
 
 
 def _remove(session: Session, table: str, value: str) -> None:
@@ -276,21 +319,3 @@ def _write(
     session.execute(
         text(statement).bindparams(row), {"row": values} | ({} if insert else {"value": value})
     )
-
-
-def _follow(session: Session, series_id: uuid.UUID, made: datetime, now: datetime) -> None:
-    """The occurrences the worker added since the change follow the series as it was."""
-    series = session.get(RecurrenceSeriesRow, series_id)
-    if series is None:
-        return
-    for row in session.scalars(
-        select(ActivityRow).where(
-            ActivityRow.series_id == series_id,
-            ActivityRow.created_at > made,
-            ActivityRow.earliest_start_at >= now,
-            ActivityRow.user_modified.is_(False),
-        )
-    ):
-        delete_activity(session, row)
-    session.flush()
-    expand_series(session, series, now)

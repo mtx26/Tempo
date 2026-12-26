@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo
 from dateutil.parser import parse
 from dateutil.relativedelta import relativedelta
 from dateutil.rrule import rrule, rrulestr
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -44,6 +44,7 @@ from tempo.db.models import (
     ConditionRow,
     PlanItemRow,
     RecurrenceSeriesRow,
+    ReminderRow,
     WorkLogRow,
     column_length,
 )
@@ -122,12 +123,27 @@ def record_work(
 
 def close(session: Session, row: ActivityRow, status: str) -> int:
     """The activity is done or cancelled: every remaining planned session is cancelled,
-    never reported as missed. Returns their number."""
+    never reported as missed, and its reminders with them. Returns the number of sessions."""
     row.status = status
+    if status != "partial":
+        _cancel_reminders(session, row)
     planned = [s for s in row.sessions if s.state == "planned"]
     for planned_session in planned:
         planned_session.state = "cancelled"
     return len(planned)
+
+
+def _cancel_reminders(session: Session, row: ActivityRow) -> None:
+    """The reminders of an activity closed or deleted, in the same change: undone together."""
+    session.execute(
+        update(ReminderRow)
+        .where(
+            ReminderRow.target_type == "activity",
+            ReminderRow.target_id == str(row.id),
+            ReminderRow.status == "active",
+        )
+        .values(status="cancelled")
+    )
 
 
 def complete_block(session: Session, block: PlanItemRow, now: datetime, minutes: int | None) -> int:
@@ -155,6 +171,7 @@ def delete_activity(session: Session, row: ActivityRow) -> None:
         condition.ranges = [r for r in condition.ranges if r != ref]
         if not condition.ranges:
             session.delete(condition)
+    _cancel_reminders(session, row)
     session.delete(row)
 
 

@@ -10,7 +10,16 @@ import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
-from tempo.application.requests import DecideIn, ProposeIn, Reply, confirm, prepare, run_change
+from tempo.application.requests import (
+    DecideIn,
+    ProposeIn,
+    Reply,
+    confirm,
+    open_turn,
+    prepare,
+    run_change,
+    stage,
+)
 from tempo.assistant.catalog import CATALOG, OpContext
 from tempo.db.models import (
     ActivityRow,
@@ -21,7 +30,9 @@ from tempo.db.models import (
     PlanItemRow,
     ProposalRow,
     RecurrenceSeriesRow,
+    ScheduleVersion,
 )
+from tempo.db.store import active_version
 from tempo.domain.ops import expand_all_series
 from tempo.planning.history import ORDER, recording
 from tempo.planning.proposals import decide
@@ -397,25 +408,183 @@ def test_a_series_extended_since_leaves_no_occurrence_behind(session: Session) -
     assert session.get(RecurrenceSeriesRow, occurrence.series_id) is None
 
 
+def _extended(session: Session, change: dict[str, Any]) -> tuple[datetime, list[ActivityRow]]:
+    """A weekly series changed whole, then extended by the worker a month later: that time and
+    the occurrences added."""
+    occurrence = _series(session)
+    do(session, "update_event", activity_id=str(occurrence.id), scope="series", **change)
+    rows = select(ActivityRow).where(ActivityRow.series_id == occurrence.series_id)
+    known = {row.id for row in session.scalars(rows)}
+    later = NOW + timedelta(days=30)
+    assert expand_all_series(session, later) > 0
+    added = [row for row in session.scalars(rows) if row.id not in known]
+    return later, added
+
+
 def test_occurrences_added_since_follow_the_series_put_back(session: Session) -> None:
     seed(session)
+    later, added = _extended(session, {"title": "Club"})
+    assert {row.title for row in added} == {"Club"}
+    undo_last(session, now=later)
+    rows = select(ActivityRow).where(ActivityRow.series_id == added[0].series_id)
+    future = [row for row in session.scalars(rows) if row.earliest_start_at >= later]
+    assert {row.id for row in added} <= {row.id for row in future}  # the same ones, updated
+    assert {row.title for row in future} == {"Dentiste"}
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("cancel_event", lambda i: {"activity_id": i}),
+        ("set_condition", lambda i: NIGHT | {"activity_id": i}),
+        ("create_reminder", lambda i: {"message": "Carte", "target_id": i}),
+    ],
+)
+def test_what_the_user_did_on_an_added_occurrence_is_undone_first(
+    session: Session, name: str, arguments: Callable[[str], dict[str, Any]]
+) -> None:
+    seed(session)
+    _, added = _extended(session, {"title": "Club"})
+    do(session, name, **arguments(str(added[-1].id)))
+    before = state(session)
+    own, series = history(session)[:2]
+    assert series["undo_first"]["id"] == own["id"]
+    assert "annulez d'abord" in refused(session, "undo_change", change_id=series["id"])
+    assert state(session) == before
+
+
+def test_an_occurrence_changed_before_its_series_waits_for_the_series(session: Session) -> None:
+    """Else it would come back as the series was, among occurrences changed since."""
+    seed(session)
     occurrence = _series(session)
-    series = occurrence.series_id
-    do(session, "update_event", activity_id=str(occurrence.id), scope="series", title="Club")
-    later = NOW + timedelta(days=30)
-    added = expand_all_series(session, later)
-    rows = select(ActivityRow).where(ActivityRow.series_id == series)
-    count = len(session.scalars(rows).all())
-    session.execute(  # the worker's transaction came after the change's
-        text(
-            "UPDATE activity SET created_at = now() + interval '1 day' WHERE title = 'Club' "
-            "AND id NOT IN (SELECT (after->>'id')::uuid FROM change_row "
-            "WHERE table_name = 'activity')"
+    do(session, "cancel_event", activity_id=str(occurrence.id))
+    others = select(ActivityRow).where(
+        ActivityRow.series_id == occurrence.series_id, ActivityRow.id != occurrence.id
+    )
+    other = session.scalars(others.order_by(ActivityRow.earliest_start_at)).all()[1]
+    do(session, "update_event", activity_id=str(other.id), scope="series", title="Club")
+    series, own = history(session)[:2]
+    assert own["undo_first"]["id"] == series["id"]
+    undo_last(session)
+    do(session, "undo_change", change_id=own["id"])
+    session.refresh(occurrence)
+    assert (occurrence.status, occurrence.title) == ("active", "Dentiste")
+
+
+def test_the_undo_of_an_old_series_change_is_confirmed_as_previewed(session: Session) -> None:
+    """Two months later, inside the horizon the plan reads."""
+    seed(session)
+    made = do(
+        session,
+        "create_event",
+        title="Gammes",
+        scheduling="flexible",
+        window_start="2026-12-07T08:00",
+        window_end="2026-12-07T20:00",
+        duration_minutes=30,
+        rrule="FREQ=DAILY",
+    )
+    do(session, "cancel_event", activity_id=made["first"]["id"], scope="series")
+    later = NOW + timedelta(days=58)
+    change = {"name": "undo_change", "arguments": {"change_id": history(session)[0]["id"]}}
+    ctx = claude(session, later)
+    reply = prepare(ctx, ProposeIn.model_validate({"changes": [change]}))
+    assert reply.status == "pending_confirmation" and reply.proposal_id, reply.text
+    body = DecideIn(proposal_id=uuid.UUID(reply.proposal_id), approve=True)
+    status, said = confirm(claude(session, later), body)
+    assert status == "completed", said
+    assert expand_all_series(session, later) > 0  # the worker goes on with the series
+
+
+def test_the_reminder_of_a_cancelled_activity_comes_back_with_it(session: Session) -> None:
+    seed(session)
+    activity = _event(session)
+    do(session, "create_reminder", message="Carte", target_id=activity, offset_minutes=30)
+    before = state(session)
+    do(session, "cancel_event", activity_id=activity)
+    assert do(session, "list_reminders")["reminders"] == []
+    undo_last(session)
+    assert state(session) == before
+    assert len(do(session, "list_reminders")["reminders"]) == 1
+
+
+def test_a_session_deleted_comes_back_without_its_purged_plan(session: Session) -> None:
+    seed(session)
+    source = _source(session)
+    replan(session, FakeRouting(), NOW, TZ, reason="t")
+    activity = session.scalars(select(ActivityRow).where(ActivityRow.source == "coachbox")).one()
+    version = active_version(session)
+    assert version is not None
+    session.add(
+        PlanItemRow(
+            kind="session",
+            activity_id=activity.id,
+            start_at=NOW + timedelta(days=1),
+            end_at=NOW + timedelta(days=1, hours=1),
+            state="planned",
+            version_id=version.id,
         )
     )
-    undo_last(session, now=later)
-    titles = [row.title for row in session.scalars(rows)]
-    assert added > 0 and len(titles) == count and set(titles) == {"Dentiste"}
+    session.flush()
+    do(session, "delete_event", **source)
+    session.execute(delete(ScheduleVersion).where(ScheduleVersion.id == version.id))
+    undo_last(session)
+    back = select(PlanItemRow).where(PlanItemRow.activity_id == activity.id)
+    assert session.scalars(back).one().version_id is None
+
+
+def test_a_session_moved_since_keeps_its_time_until_the_replan(session: Session) -> None:
+    seed(session)
+    training = session.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
+    identifier = str(training.id)
+    do(session, "update_event", activity_id=identifier, start="2026-12-08T18:00")
+    do(session, "update_event", activity_id=identifier, duration_minutes=90)
+    (block,) = session.scalars(select(PlanItemRow).where(PlanItemRow.activity_id == training.id))
+    moved = (block.start_at + timedelta(days=1), block.end_at + timedelta(days=1))
+    block.start_at, block.end_at = moved
+    session.flush()
+    undo_last(session)
+    session.refresh(block)
+    assert (block.start_at, block.end_at) == moved
+    assert session.get_one(ActivityRow, training.id).duration_minutes == 60
+
+
+def test_the_order_after_an_activity_is_undone_before_it(session: Session) -> None:
+    seed(session)
+    first = _event(session)
+    second = _event(session, title="Coiffeur", start="2026-12-10T20:00")
+    do(
+        session,
+        "set_condition",
+        activity_id=second,
+        wanted=False,
+        strict=True,
+        ranges=[{"after": first}],
+    )
+    order, _, creation = history(session)
+    assert creation["undo_first"]["id"] == order["id"]
+
+
+def test_an_entry_of_an_operation_removed_since_has_a_plain_text(session: Session) -> None:
+    session.add(
+        AuditEntry(
+            at=NOW, actor="api", action="op:set_lock", entity="block", entity_id="x", details={}
+        )
+    )
+    session.flush()
+    assert history(session)[0]["text"] == "Changement du planning."
+
+
+def test_what_a_turn_prepares_is_not_in_the_history_yet(session: Session) -> None:
+    seed(session)
+    activity = _event(session)
+    ctx = claude(session)
+    turn = open_turn(ctx, "")
+    stage(turn, "update_event", {"activity_id": activity, "title": "Contrôle"})
+    outcome = run_change(ctx, "get_history", {})[0]["result"]["entries"]
+    assert ["Dentiste" in e["text"] for e in outcome] == [True]
+    said = run_change(ctx, "undo_change", {"change_id": outcome[0]["id"]})[0]["error"]
+    assert "Contrôle" in said
 
 
 def test_a_session_gone_or_missed_since_does_not_prevent_the_undo(session: Session) -> None:

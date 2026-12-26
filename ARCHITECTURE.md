@@ -2061,8 +2061,9 @@ comme avec Lia, y compris pour un changement fait à la main.
   occurrences ; les occurrences ajoutées depuis par le worker suivent la série remise. Seules les
   colonnes que le changement a touchées sont remises.
 - **Ordre inverse** : refusé si un changement plus récent, non annulé, a écrit le même élément, qui
-  est nommé : la même activité avec ses conditions, sa présence, ses séances et son travail ; une
-  occurrence d'une série est un élément à part ; deux lieux prévus dont les périodes se recouvrent.
+  est nommé : la même activité avec ses conditions, sa présence, ses séances, son travail et ses
+  rappels ; une occurrence d'une série est un élément à part, un changement de la série touche
+  toutes ses occurrences ; deux lieux prévus dont les périodes se recouvrent.
   Ce que Tempo écrit seul (recalcul, retour d'un agenda) ne compte pas.
 - **Annulables** : activités et séries, travail et comptes rendus, conditions, présence aux cours,
   statut d'examen, lieux prévus, rappels, changement du coach accepté. **Visibles seulement** :

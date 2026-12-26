@@ -886,7 +886,7 @@ class HistoryIn(Strict):
 )
 def get_history(ctx: OpContext, body: HistoryIn) -> dict[str, Any]:
     before = None if body.before is None else _local(body.before, ctx.tz)
-    found, more = lines(ctx.session, body.limit, before)
+    found, more = lines(ctx.session, body.limit, before, preparing=ctx.change_id)
     return {"entries": [_line_out(ctx, line) for line in found], "more": more}
 
 
@@ -915,8 +915,11 @@ def _entry_words(entry: AuditEntry) -> str:
         return entry.words
     if entry.action == "ics_sync":
         return f"Agenda importé : {len(entry.details['changes'])} changement(s)."
-    operation = CATALOG.get(entry.action.removeprefix("op:"))
-    label = "changement d'une source accepté" if operation is None else operation.label
+    operation = CATALOG.get(entry.action.removeprefix("op:"))  # None: one of an older version
+    if entry.action == "proposal_approved":
+        label = "changement d'une source accepté"
+    else:
+        label = "changement du planning" if operation is None else operation.label
     return f"{label[:1].upper()}{label[1:]}."
 
 
@@ -936,12 +939,7 @@ class UndoIn(Strict):
 )
 def undo_change(ctx: OpContext, body: UndoIn) -> dict[str, Any]:
     change = parse_id(body.change_id, "change")
-    entries = list(
-        ctx.session.scalars(
-            select(AuditEntry).where(AuditEntry.change_id == change).order_by(AuditEntry.at)
-        )
-    )
-    undo(ctx.session, change, actor=ctx.actor, now=ctx.now)
+    entries = undo(ctx.session, change, actor=ctx.actor, now=ctx.now)
     said: dict[bool, list[str]] = {True: [], False: []}
     for entry in entries:
         operation = CATALOG.get(entry.action.removeprefix("op:"))

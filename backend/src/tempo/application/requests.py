@@ -253,6 +253,9 @@ class Turn:
     """The re-plan request waiting then (its revision, read with ``revision``): the plan of the
     preview answers it, the agreement does not ask it again (``store.real_time_since``)."""
 
+    def __post_init__(self) -> None:
+        self.ctx.change_id = uuid.uuid4()  # what it prepares is one change, not yet made
+
 
 def open_turn(ctx: OpContext, message: str) -> Turn:
     request = next(iter(active_requests(ctx)), None)
@@ -354,7 +357,7 @@ def _run(turn: Turn, name: str, arguments: dict[str, Any], ids: list[str]) -> di
     outcome: dict[str, Any] = (
         {"ok": True, "result": dict(_DEFERRED)}
         if turn.deferred and _publishes(name, arguments)
-        else run_operation(ctx, name, arguments)
+        else run_change(ctx, name, arguments)[0]
     )
     ctx.replay = []
     if not turn.quiet:
