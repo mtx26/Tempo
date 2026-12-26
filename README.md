@@ -7,7 +7,7 @@
 [![Home Assistant 2026.11+](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5.svg)](https://www.home-assistant.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Tempo is a self-hosted personal planner that you manage only through conversation, by text or
+Tempo is a self-hosted personal planner that you manage through conversation, by text or
 voice, with [Lia](https://github.com/mtx26/Lia), a conversational assistant for
 [Home Assistant](https://www.home-assistant.io/), or with Claude. It combines your university
 timetable, study workload, tasks, sports training and competitions, personal events, places and
@@ -16,12 +16,12 @@ when to leave.
 
 ## Features
 
-- **Conversation only.** You create, move, give a time to or cancel items and ask about the plan in natural language; each change is previewed and applied once you agree.
+- **Conversation first.** You create, move, give a time to or cancel items and ask about the plan in natural language; each change is previewed and applied once you agree. Small changes can also be made by hand in Home Assistant's calendar, applied at once.
 - **Fixed and flexible.** Classes and commitments from your Home Assistant calendars, and competitions, are fixed; study, tasks and training are placed around them.
 - **Deadlines.** Study and tasks are split into sessions spread before their deadline, never after it without your approval.
 - **Transport.** Trips between commitments are mandatory and routed door to door on Belgian public transport by a self-hosted MOTIS.
 - **Stability.** Replanning keeps the existing schedule; fixed and started items never move, and a time you give holds its activity.
-- **Home Assistant.** Read-only calendars, a to-do list, sensors and notifications, including departure alerts checked against the phone's real position.
+- **Home Assistant.** Calendars you can edit by hand for small changes, a to-do list, sensors and notifications, including departure alerts checked against the phone's real position.
 - **Questions through Lia.** Tempo's questions and planning problems go to Lia first: she answers alone when her tools prove it, and otherwise asks you with one notification.
 - **Connected services.** coachbox adds the coach's sessions through the same operations as the conversation.
 

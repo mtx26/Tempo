@@ -182,6 +182,36 @@
     },
     "schedule_fetch_failed": {
       "message": "Impossible de récupérer le planning Tempo : {error}"
+    },
+    "change_refused": {
+      "message": "Tempo refuse ce changement : {error}"
+    },
+    "change_failed": {
+      "message": "Ce changement n'a pas pu être envoyé à Tempo : {error}"
+    },
+    "event_not_found": {
+      "message": "Cet événement n'est plus dans le planning de Tempo : rechargez le calendrier."
+    },
+    "event_closed": {
+      "message": "Cet événement est déjà clos ({state}) : il ne se modifie pas ici."
+    },
+    "session_begun": {
+      "message": "Cette séance a déjà commencé : elle ne peut plus être replacée ailleurs."
+    },
+    "recurrence_not_editable": {
+      "message": "La répétition d'un événement existant ne se change pas ici : demandez-le à l'assistant, ou supprimez l'événement puis recréez-le."
+    },
+    "all_day_not_editable": {
+      "message": "Un événement ne passe pas de « journée entière » à une heure, ni l'inverse : supprimez-le puis recréez-le."
+    },
+    "work_length_not_editable": {
+      "message": "La durée d'une séance d'étude ou de tâche est choisie par Tempo : demandez à l'assistant de changer le travail total."
+    },
+    "change_unknown": {
+      "message": "Tempo n'a pas répondu à temps : le changement peut encore s'appliquer. Vérifiez le calendrier avant de réessayer."
+    },
+    "following_not_editable": {
+      "message": "Modifier « celui-ci et les suivants » n'est pas encore possible ici : modifiez celui-ci seul, ou supprimez les suivants puis recréez la série."
     }
   }
 }

@@ -1,12 +1,12 @@
 """Tempo integration for Home Assistant.
 
 Tempo is a self-hosted personal planner managed by natural-language conversation with Lia, the
-home's assistant, or Claude. This integration provides a read-only calendar, sensors and the
+home's assistant, or Claude. This integration provides calendars, sensors and the
 remaining-work list, pushes the phone GPS position, the chosen zones and the ticked calendars, and
 surfaces notifications, whose buttons answer Lia; it refreshes at once after a change made through
-Lia (event ``lia_reply``). It exposes no business form, button or service: every change goes
-through the conversation. It talks to the private Tempo backend over the internal network with a
-bearer token.
+Lia (event ``lia_reply``). Its calendars take small changes by hand (``calendar.py``, issue
+#77); it exposes no other business form, button or service. It talks to the private Tempo
+backend over the internal network with a bearer token.
 """
 
 from __future__ import annotations

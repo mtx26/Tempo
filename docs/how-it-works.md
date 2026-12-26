@@ -22,7 +22,7 @@ The containers and the systems around them are in the deployment diagram
 | **Worker** (`python -m tempo.worker`) | Runs without any language model: recurring series, travel profiles, replanning, reminders, the departure check against the phone position and real-time data, and [data retention](operations.md#data-retention) (intervals: [server settings](configuration.md#server-settings)). Each job records its state in the `job_run` table. |
 | **Lia** (separate project, [mtx26/Lia](https://github.com/mtx26/Lia)) | The home's assistant in Home Assistant, and the conversation layer. Lia calls its model, keeps the history and drives Tempo through `/mcp`, where Tempo serves the instructions, the tools and the state of the turn ([interactions](#how-the-components-interact)). Tempo itself calls no model. |
 | **Claude** (MCP client) | Reads the plan through `/mcp` and prepares changes, which wait as a preview until you confirm them to Claude ([Confirm a change](usage.md#confirm-a-change)). |
-| **Home Assistant integration** ([`custom_components/tempo`](../custom_components/tempo)) | Read-only calendars « Planning », « Trajets » and « Entraînements », a read-only task list, sensors and notifications. Details: [reference](home-assistant-reference.md). |
+| **Home Assistant integration** ([`custom_components/tempo`](../custom_components/tempo)) | Calendars « Planning » and « Entraînements », editable by hand, a read-only calendar « Trajets », a read-only task list, sensors and notifications. Details: [reference](home-assistant-reference.md). |
 | **coachbox** (separate service) | Reads the coach's e-mails and writes the training sessions through the API like any [connected service](connected-services.md). Tempo itself reads no mailbox. Moodle deadlines stay out of Tempo: moodlebox shows them in Home Assistant, and Lia creates a task when you ask for time. |
 
 ## How the components interact
@@ -52,11 +52,12 @@ known places to `/v1/zones` and the events of the ticked calendars to `/v1/calen
 
 ## Core rules
 
-- **Conversation only.** You change the plan only by talking to Lia or Claude. Home Assistant
-  displays the plan and holds the technical setup; it has no business buttons or forms.
+- **Conversation first.** You change the plan by talking to Lia or Claude, or, for a small change,
+  [with the form of Home Assistant's calendar](home-assistant-reference.md#editing-the-calendars-by-hand).
+  For the rest, Home Assistant only displays the plan and holds the technical setup.
   [Connected services](connected-services.md) write only their own items, through the same
   operations as the conversation.
-- **Preview first.** Every change, even a single creation, is shown as a preview and applied only
+- **Preview first.** Every change asked in conversation, even a single creation, is shown as a preview and applied only
   when you confirm it ([Confirm a change](usage.md#confirm-a-change)).
 - **Nothing invented.** Tempo uses only the times, durations, places, coordinates, trips and
   results it actually has, and says when a plan is partial. Its explanations (why something is

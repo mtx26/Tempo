@@ -32,6 +32,8 @@ that answer a question in Lia's thread (issue #6)."""
 DEFAULT_SCAN_INTERVAL: Final = 60
 MIN_SCAN_INTERVAL: Final = 30
 DEFAULT_TIMEOUT_SECONDS: Final = 15
+CHANGE_TIMEOUT_SECONDS: Final = 120
+"""A change waits for the re-plan under way: given up sooner, it would still be applied."""
 
 WORK_KINDS: Final = ("study", "task")
 """Activities whose remaining work the to-do list shows (study and tasks)."""

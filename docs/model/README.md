@@ -1,7 +1,7 @@
 # Software model
 
-A simplified model of Tempo, the self-hosted planner that the user drives only through
-conversation (Lia or Claude) and that shows its plan in Home Assistant. It is meant for anyone who
+A simplified model of Tempo, the self-hosted planner that the user drives through
+conversation (Lia or Claude; small changes also in Home Assistant's calendar) and that shows its plan in Home Assistant. It is meant for anyone who
 reads or changes the code: where each part lives, how a request flows, how each object with a
 lifecycle changes state, and what is stored.
 

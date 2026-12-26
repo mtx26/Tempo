@@ -209,6 +209,22 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
                 )
             )["result"]["activity"]
             await op("log_work", {"activity_id": task["id"], "minutes": 30})
+            # calendar.py: what its form sends (issue #77)
+            first = (now + timedelta(days=40)).date()
+            days = {"all_day": True, "all_day_last_day": (first + timedelta(days=1)).isoformat()}
+            added = {"title": "Congé", "kind": "personal", "scheduling": "fixed", "notes": ""}
+            await client.change("create_event", {**added, "start": first.isoformat(), **days})
+            (leave,) = await client.schedule(now + timedelta(days=38), now + timedelta(days=44))
+            assert leave["all_day"] and leave["state"] == "active"
+            target = {"activity_id": leave["activity_id"], "scope": "occurrence"}
+            moved = (first + timedelta(days=1)).isoformat()
+            await client.change(
+                "update_event", {**target, "start": moved, "duration_minutes": 1440}
+            )
+            with pytest.raises(api_module.TempoApiError) as refused:
+                await client.change("update_event", {**target, "place_id": "Inconnu"})
+            assert refused.value.detail.startswith("lieu inconnu")
+            await client.change("cancel_event", target)
             tasks = await client.tasks()  # the open study and tasks
             assert [t["id"] for t in tasks] == [task["id"]]
             assert tasks[0]["remaining_minutes"] == 90 and tasks[0]["window_end"] is not None

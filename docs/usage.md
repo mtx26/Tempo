@@ -3,7 +3,8 @@
 Talk to Lia, the home's assistant in Home Assistant (its own agent in Assist), or to Claude, and
 speak naturally. Tempo's instructions ask for answers in French. The requests below are
 examples, with English translations. The rules they rely on are in
-[How Tempo works](how-it-works.md#core-rules).
+[How Tempo works](how-it-works.md#core-rules). To add, move or delete an event without an
+assistant, use [Home Assistant's calendar](home-assistant-reference.md#editing-the-calendars-by-hand).
 
 ## Plan study and tasks
 

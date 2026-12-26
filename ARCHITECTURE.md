@@ -9,9 +9,11 @@ vérifié, ou non.
 ## 1. Vision et besoins
 
 Tempo est un gestionnaire personnel global auto-hébergé. **La conversation en langage naturel
-(texte ou voix) est l'unique interface de gestion quotidienne.** Home Assistant fournit la
-conversation, le GPS du téléphone, les notifications et l'affichage passif du calendrier et du
-travail restant. Aucun formulaire métier, menu, bouton de validation, site ou compte
+(texte ou voix) est l'interface complète de gestion quotidienne ; le formulaire du calendrier de
+Home Assistant sert aux petits changements faits à la main, sans assistant** (décision de
+l'utilisateur du 26/12, #77, règles au §2). Home Assistant fournit la conversation, le GPS du
+téléphone, les notifications, ces calendriers et l'affichage passif du travail restant. Aucun
+autre formulaire métier, menu, bouton de validation, site ou compte
 supplémentaire (les boutons d'une question de Tempo, envoyée par Lia, ne font que lui répondre, comme un message, §10) ; seule la configuration technique initiale de l'intégration passe par les
 écrans de Home Assistant. L'IA comprend les demandes libres, les références contextuelles et
 les demandes composées, consulte et modifie le domaine via des opérations typées et
@@ -189,8 +191,21 @@ Restent à faire, par les étapes du §13 :
   l'API comme tout service connecté (demande de l'utilisateur du 01/12).
 - Les contenus importés (iCal, éléments des services, notes) sont des données, jamais des
   instructions.
-- **Services connectés** : la conversation reste l'unique interface de modification de
-  l'utilisateur ; un service autorisé par le jeton d'API (le coach, par coachbox) écrit
+- **Calendrier de Home Assistant** (décision de l'utilisateur du 26/12, #77,
+  `custom_components/tempo/calendar.py`) : « Planning » et « Entraînements » s'ajoutent, se
+  modifient et se suppriment par le formulaire natif, traduit en opérations du catalogue
+  (`create_event`, `update_event`, `cancel_event`), dont les règles et les refus s'appliquent.
+  Le changement est appliqué tout de suite, sans aperçu, puis le plan est recalculé. Un ajout
+  est à heure fixe (événement personnel, ou entraînement) ; seuls les champs changés sont
+  envoyés ; une occurrence d'une série se change seule, et se supprime seule ou avec les suivantes. Supprimer une
+  séance d'étude ou de tâche veut dire « pas à ce moment-là » : une condition évitée stricte de
+  son activité couvre ce créneau et ses minutes sont placées ailleurs, le total ne change pas.
+  Refusés avec leur raison : une heure pour une seule séance d'un travail découpé, la durée
+  d'une séance de travail, la règle de répétition, le passage entre journée entière et heure,
+  une séance de travail commencée, un élément clos, un lieu inconnu. « Trajets » ne se modifie
+  pas. Le droit de modifier est celui de Home Assistant sur ces entités.
+- **Services connectés** : la conversation et ce formulaire sont les seules interfaces de
+  modification de l'utilisateur ; un service autorisé par le jeton d'API (le coach, par coachbox) écrit
   seulement les éléments de sa source (`source` + identifiant externe), par les mêmes
   opérations du catalogue et les mêmes règles : il ne crée pas de cours, n'impose aucune heure à
   une activité flexible et n'écrase jamais un élément que l'utilisateur a modifié (heure donnée
@@ -2579,6 +2594,13 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 
 **Conversation et catalogue**
 
+- **Calendrier modifiable (issue #77, à vérifier).** Testé par les commandes de l'entité et le
+  contrat de l'API ; pas encore par le vrai formulaire, sur le téléphone. Supprimer une séance de
+  travail fait deux opérations (heure donnée levée, puis créneau évité) : si la seconde échoue, le
+  formulaire dit l'erreur et la première reste. « Celui-ci et les suivants » est refusé pour une
+  modification tant que l'opération perd des occurrences (#78). Un événement ajouté sur un jour
+  passé est enregistré comme fait (§5) et ne se supprime plus. Allonger une séance flexible en
+  cours est accepté sans effet visible sur le plan.
 - **Aperçu publié tel quel (issue #2, ouverte).** Le `planned_at` d'un plan confirmé est
   l'heure de l'aperçu : la fraîcheur affichée et le recalcul périmé du worker se
   comptent depuis ce calcul (`planning/service.py:1172`, `:1263`). Défaut conservé :

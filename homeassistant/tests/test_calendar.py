@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 from homeassistant.components.calendar import DOMAIN as CALENDAR_DOMAIN
+from homeassistant.components.calendar import CalendarEntity
+from homeassistant.components.calendar.const import DATA_COMPONENT
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -16,7 +18,7 @@ from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.tempo.calendar import describe_item, item_to_event
 
-from .conftest import BASE, SCHEDULE, calls, mock_backend
+from .conftest import BASE, SCHEDULE, calls, mock_backend, mock_result, op
 
 ENTITY = "calendar.tempo_planning"  # calendar.tempo on an install before 0.22.0
 TRIPS = "calendar.tempo_trips"  # calendar.tempo_trajets in French
@@ -152,7 +154,7 @@ def test_item_mapping_helpers() -> None:
     assert text == "Aucun trajet possible à temps."
     event = item_to_event(SCHEDULE[0])
     assert event is not None
-    assert event.uid == "travel-1"
+    assert event.uid == "travel-1|2026-11-23T09:20:00+01:00|2026-11-23T09:55:00+01:00"
 
 
 def test_every_item_with_a_state_shows_it() -> None:
@@ -189,3 +191,326 @@ def test_a_journey_is_described_as_in_the_ical_feed() -> None:
         "legs": [{"realtime": True}],
     }
     assert describe_item(item) == details
+
+
+# --- changes made with Home Assistant's form (issue #77) ------------------------------------------
+
+DAY = (datetime(2026, 11, 23, tzinfo=TZ), datetime(2026, 11, 24, tzinfo=TZ))
+DENTIST: dict[str, Any] = {
+    "type": "personal",
+    "id": "activity:dentist",
+    "activity_id": "dentist",
+    "title": "Dentiste",
+    "start": "2026-11-23T14:00:00+01:00",
+    "end": "2026-11-23T14:30:00+01:00",
+    "location": "Campus Plaine",
+    "notes": "Carte",
+    "fixed": True,
+    "state": "active",
+}
+STUDY: dict[str, Any] = {**SCHEDULE[2], "source": "assistant"}
+
+
+DENTIST_UID = f"{DENTIST['id']}|{DENTIST['start']}|{DENTIST['end']}"
+STUDY_UID = f"{STUDY['id']}|{STUDY['start']}|{STUDY['end']}"
+
+
+async def _form(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    *items: dict[str, Any],
+    conditions: list[dict[str, Any]] | None = None,
+) -> CalendarEntity:
+    """The planning calendar, ``items`` displayed, every change accepted."""
+    aioclient_mock.clear_requests()
+    mock_backend(aioclient_mock, schedule=list(items))
+    for name in ("create_event", "update_event", "cancel_event", "set_condition"):
+        mock_result(aioclient_mock, name, {})
+    mock_result(aioclient_mock, "get_rules", {"conditions": conditions or []})
+    await _get_events(hass, *DAY)
+    await _get_events(hass, *DAY, TRAININGS)
+    aioclient_mock.mock_calls.clear()
+    return _entity(hass, ENTITY)
+
+
+def _entity(hass: HomeAssistant, entity_id: str) -> CalendarEntity:
+    entity = hass.data[DATA_COMPONENT].get_entity(entity_id)
+    assert entity is not None
+    return entity
+
+
+def _sent(aioclient_mock: AiohttpClientMocker) -> list[tuple[str, dict[str, Any]]]:
+    """The changes sent, in order."""
+    return [
+        (call[1].path.rpartition("/")[2], call[2])
+        for call in aioclient_mock.mock_calls
+        if call[1].path.rpartition("/")[2]
+        in ("create_event", "update_event", "cancel_event", "set_condition")
+    ]
+
+
+def _saved(item: dict[str, Any], **changed: Any) -> dict[str, Any]:
+    """What the form sends for ``item``: every field, as displayed or ``changed``."""
+    event = item_to_event(item)
+    assert event is not None
+    shown = {
+        "summary": event.summary,
+        "description": event.description,
+        "location": event.location,
+        "dtstart": event.start,
+        "dtend": event.end,
+    }
+    return {name: value for name, value in {**shown, **changed}.items() if value is not None}
+
+
+async def test_only_the_calendars_of_the_plan_are_edited(
+    hass: HomeAssistant, init_integration: MockConfigEntry
+) -> None:
+    """Journeys are computed: « Trajets » has no form."""
+    features = {
+        entity: hass.states.get(entity).attributes.get("supported_features", 0)  # type: ignore[union-attr]
+        for entity in (ENTITY, TRAININGS, TRIPS)
+    }
+    assert features == {ENTITY: 7, TRAININGS: 7, TRIPS: 0}
+
+
+async def test_an_all_day_item_and_a_series_are_told_to_the_form(
+    hass: HomeAssistant, init_integration: MockConfigEntry
+) -> None:
+    """Whole days are dates (the last one excluded); an occurrence of a series lets Home
+    Assistant ask « this one or the following », a session of a study goal does not."""
+    days = {**DENTIST, "all_day": True, "start": "2026-11-23T00:00:00+01:00"}
+    event = item_to_event({**days, "end": "2026-11-25T00:00:00+01:00"})
+    assert event is not None
+    assert (event.start, event.end) == (date(2026, 11, 23), date(2026, 11, 25))
+    assert event.recurrence_id is None
+    weekly = item_to_event({**DENTIST, "series_id": "s"})
+    assert weekly is not None and weekly.recurrence_id
+    goal = item_to_event({**STUDY, "series_id": "s"})
+    assert goal is not None and goal.recurrence_id is None
+
+
+async def test_an_event_is_added_at_the_time_of_the_form(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    planning = await _form(hass, aioclient_mock)
+    start, end = datetime(2026, 11, 24, 14, tzinfo=TZ), datetime(2026, 11, 24, 15, tzinfo=TZ)
+    await planning.async_create_event(
+        summary="Dentiste", dtstart=start, dtend=end, location="Campus Plaine", description="Carte"
+    )
+    weekly = "FREQ=WEEKLY;COUNT=3"
+    training = _entity(hass, TRAININGS)
+    await training.async_create_event(summary="Piste", dtstart=start, dtend=end, rrule=weekly)
+    await planning.async_create_event(
+        summary="Vacances", dtstart=date(2026, 11, 24), dtend=date(2026, 11, 27)
+    )
+    times = {"start": "2026-11-24T14:00:00+01:00", "end": "2026-11-24T15:00:00+01:00"}
+    fixed = {"scheduling": "fixed"}
+    assert _sent(aioclient_mock) == [
+        (
+            "create_event",
+            {
+                **fixed,
+                **times,
+                "kind": "personal",
+                "title": "Dentiste",
+                "notes": "Carte",
+                "place_id": "Campus Plaine",
+            },
+        ),
+        (
+            "create_event",
+            {**fixed, **times, "kind": "training", "title": "Piste", "notes": "", "rrule": weekly},
+        ),
+        (
+            "create_event",
+            {
+                **fixed,
+                "kind": "personal",
+                "title": "Vacances",
+                "notes": "",
+                "start": "2026-11-24",
+                "all_day": True,
+                "all_day_last_day": "2026-11-26",
+            },
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changed", "sent"),
+    [
+        ({}, None),
+        ({"summary": "Médecin"}, {"title": "Médecin"}),
+        (
+            {
+                "dtstart": datetime(2026, 11, 23, 16, tzinfo=TZ),
+                "dtend": datetime(2026, 11, 23, 16, 30, tzinfo=TZ),
+            },
+            {"start": "2026-11-23T16:00:00+01:00"},
+        ),
+        ({"dtend": datetime(2026, 11, 23, 15, tzinfo=TZ)}, {"duration_minutes": 60}),
+        ({"location": "Parents"}, {"place_id": "Parents"}),
+        ({"location": None}, {"place_id": ""}),
+        ({"description": None}, {"notes": ""}),
+        ({"description": "Ordonnance"}, {"notes": "Ordonnance"}),
+        (
+            {"description": describe_item(DENTIST) + "\nOrdonnance"},
+            {"notes": "Carte\nOrdonnance"},
+        ),
+    ],
+)
+async def test_only_what_the_form_changes_is_sent(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    init_integration: MockConfigEntry,
+    changed: dict[str, Any],
+    sent: dict[str, Any] | None,
+) -> None:
+    planning = await _form(hass, aioclient_mock, DENTIST)
+    await planning.async_update_event(DENTIST_UID, _saved(DENTIST, **changed))
+    target = {"activity_id": "dentist", "scope": "occurrence"}
+    assert _sent(aioclient_mock) == ([] if sent is None else [("update_event", {**target, **sent})])
+
+
+async def test_what_the_form_showed_stays_after_a_replan(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    """A session moved under the same identifier while the form is open, the calendar read again:
+    its old time is not sent back, and the slot avoided is the one the user saw."""
+    planning = await _form(hass, aioclient_mock, STUDY)
+    later = {"start": "2026-11-23T17:00:00+01:00", "end": "2026-11-23T18:30:00+01:00"}
+    planning = await _form(hass, aioclient_mock, {**STUDY, **later})
+    await planning.async_update_event(STUDY_UID, _saved(STUDY, summary="Étude : Chimie"))
+    await planning.async_delete_event(STUDY_UID)
+    renamed, avoided = _sent(aioclient_mock)
+    assert renamed[1] == {"activity_id": "task-1", "scope": "occurrence", "title": "Chimie"}
+    assert avoided[1]["ranges"] == [{"from": "2026-11-23T13:00", "to": "2026-11-23T14:30"}]
+
+
+async def test_this_and_the_following_are_not_changed_together(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    planning = await _form(hass, aioclient_mock, {**DENTIST, "series_id": "s"})
+    with pytest.raises(HomeAssistantError) as refused:
+        await planning.async_update_event(
+            DENTIST_UID, _saved(DENTIST, summary="x"), "x", "THISANDFUTURE"
+        )
+    assert refused.value.translation_key == "following_not_editable"
+    assert _sent(aioclient_mock) == []
+
+
+async def test_an_event_is_cancelled_alone_or_with_the_following(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    planning = await _form(hass, aioclient_mock, {**DENTIST, "series_id": "s"})
+    await planning.async_delete_event(DENTIST_UID, "x", "")
+    await planning.async_delete_event(DENTIST_UID, "x", "THISANDFUTURE")
+    assert _sent(aioclient_mock) == [
+        ("cancel_event", {"activity_id": "dentist", "scope": "occurrence"}),
+        ("cancel_event", {"activity_id": "dentist", "scope": "following"}),
+    ]
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_study_session_deleted_is_avoided_there_never_given_up(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    init_integration: MockConfigEntry,
+    held: bool,
+) -> None:
+    """User's decision of 26/12: « not at that time ». A time given is freed first; without one
+    the activity is left as it is (an occurrence stays with its goal)."""
+    time = {"source": "time", "activity_id": "task-1" if held else "other"}
+    planning = await _form(hass, aioclient_mock, STUDY, conditions=[time])
+    await planning.async_delete_event(STUDY_UID)
+    slot = {"from": "2026-11-23T13:00", "to": "2026-11-23T14:30"}
+    freed = [("update_event", {"activity_id": "task-1", "clear_time": True})] if held else []
+    assert _sent(aioclient_mock) == [
+        *freed,
+        (
+            "set_condition",
+            {"activity_id": "task-1", "wanted": False, "strict": True, "ranges": [slot]},
+        ),
+    ]
+
+
+async def test_a_study_title_is_its_subject(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    planning = await _form(hass, aioclient_mock, STUDY)
+    await planning.async_update_event(STUDY_UID, _saved(STUDY, summary="Étude : Chimie"))
+    assert _sent(aioclient_mock)[0][1]["title"] == "Chimie"
+
+
+@pytest.mark.parametrize(
+    ("item", "changed", "key"),
+    [
+        (STUDY, {"dtend": datetime(2026, 11, 23, 16, tzinfo=TZ)}, "work_length_not_editable"),
+        (DENTIST, {"rrule": "FREQ=DAILY"}, "recurrence_not_editable"),
+        (
+            DENTIST,
+            {"dtstart": date(2026, 11, 23), "dtend": date(2026, 11, 24)},
+            "all_day_not_editable",
+        ),
+        ({**DENTIST, "state": "done"}, {"summary": "x"}, "event_closed"),
+    ],
+)
+async def test_a_change_the_form_cannot_make_is_refused(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    init_integration: MockConfigEntry,
+    item: dict[str, Any],
+    changed: dict[str, Any],
+    key: str,
+) -> None:
+    planning = await _form(hass, aioclient_mock, item)
+    with pytest.raises(HomeAssistantError) as refused:
+        await planning.async_update_event(
+            f"{item['id']}|{item['start']}|{item['end']}", _saved(item, **changed)
+        )
+    assert refused.value.translation_key == key
+    assert _sent(aioclient_mock) == []
+
+
+async def test_a_session_begun_or_gone_is_not_deleted(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    begun = {**STUDY, "start": "2026-11-23T07:30:00+01:00", "end": "2026-11-23T09:00:00+01:00"}
+    planning = await _form(hass, aioclient_mock, begun)
+    begun_uid = f"study-1|{begun['start']}|{begun['end']}"
+    for uid, key in ((begun_uid, "session_begun"), ("unknown", "event_not_found")):
+        with pytest.raises(HomeAssistantError) as refused:
+            await planning.async_delete_event(uid)
+        assert refused.value.translation_key == key
+    assert _sent(aioclient_mock) == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "key"),
+    [
+        ({"status": 422, "json": {"detail": "lieu inconnu : « x »"}}, "change_refused"),
+        ({"status": 500}, "change_failed"),
+        ({"exc": TimeoutError()}, "change_unknown"),
+    ],
+)
+async def test_a_failed_change_is_told(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    init_integration: MockConfigEntry,
+    answer: dict[str, Any],
+    key: str,
+) -> None:
+    """The backend's reason, or an outcome told as unknown: never a silent success."""
+    aioclient_mock.clear_requests()
+    mock_backend(aioclient_mock)
+    aioclient_mock.post(op("create_event"), **answer)
+    with pytest.raises(HomeAssistantError) as failed:
+        await _entity(hass, ENTITY).async_create_event(
+            summary="x",
+            dtstart=datetime(2026, 11, 24, 14, tzinfo=TZ),
+            dtend=datetime(2026, 11, 24, 15, tzinfo=TZ),
+        )
+    assert failed.value.translation_key == key
+    if key == "change_refused":
+        assert failed.value.translation_placeholders == {"error": "lieu inconnu : « x »"}
