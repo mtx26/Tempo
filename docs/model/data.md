@@ -220,7 +220,8 @@ either of its places.
 | `replan_state` | One row: the re-plan request, its causes and the worker's last attempt | API, worker | worker, previews |
 | `job_run` | State, last success and last error of each worker job | worker | `/v1/diagnostics` |
 | `sync_run` | Each reconciliation of an imported calendar, with its counts and status | API | `get_sources_status` |
-| `audit_entry` | Every change, by actor and entity, never purged | API, worker | `get_history` |
+| `audit_entry` | Every change, by actor and entity, never purged; the entries of one decision share `change_id` | API, worker | `get_history` |
+| `change_row` | The rows a change wrote, before and after it, never purged | the trigger `record_change` | `undo_change`, `get_history` |
 
 The worker's retention purges notifications acknowledged 90 days ago, proposals decided
 180 days ago, expired drafts after 7 days, replaced plan versions and finished study and task sessions after 30 days, and

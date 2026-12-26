@@ -13,6 +13,7 @@ from tempo.const import CLAUDE, CONVERSATION_DRAFT_KIND
 from tempo.db.models import ActivityRow, ProposalRow
 from tempo.db.store import audit, proposal_revision, request_replan
 from tempo.domain.ops import REPORTED, DomainError, set_conditions, upsert_from_source
+from tempo.planning.history import recording
 
 
 def proposal_out(row: ProposalRow) -> dict[str, Any]:
@@ -121,11 +122,24 @@ def decide(
     if approve and draft:
         raise DomainError("ce brouillon attend une précision avant de pouvoir être confirmé")
     row.status, row.decided_at = ("approved" if approve else "rejected"), now
+    change_id = None
     if approve:
         if compound and apply_plan_changes is not None:
             apply_plan_changes(row.details)
         else:  # a source's change on a protected element (coach_plan_change)
-            _apply_coach_change(session, row, tz)
+            change_id = uuid.uuid4()
+            with recording(session, change_id):
+                _apply_coach_change(session, row, tz)
             request_replan(session, now, "proposal")
-    audit(session, actor, "proposal_" + row.status, "proposal", str(row.id), kind=row.kind)
+    entry = audit(
+        session,
+        actor,
+        "proposal_" + row.status,
+        "proposal",
+        str(row.id),
+        change_id=change_id,
+        kind=row.kind,
+    )
+    if change_id is not None:
+        entry.words = f"Accepté : « {row.title.rstrip(' .?!')} »."
     return proposal_out(row)

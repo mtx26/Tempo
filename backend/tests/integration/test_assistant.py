@@ -1483,6 +1483,7 @@ TRANSACTIONAL = {
     "set_exam",
     "acknowledge_notification",
     "plan_now",
+    "undo_change",
 }
 """Changes audited as transactional: they only write PostgreSQL and read routing."""
 

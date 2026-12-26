@@ -71,6 +71,7 @@ from tempo.db.store import (
 )
 from tempo.domain.ops import DomainError
 from tempo.planning.engine import under_way
+from tempo.planning.history import recorded
 from tempo.planning.proposals import decide as decide_proposal
 from tempo.planning.service import lock_replan
 from tempo.planning.views import changes_by_day, deadline_words, schedule_items, span_words
@@ -252,6 +253,9 @@ class Turn:
     """The re-plan request waiting then (its revision, read with ``revision``): the plan of the
     preview answers it, the agreement does not ask it again (``store.real_time_since``)."""
 
+    def __post_init__(self) -> None:
+        self.ctx.change_id = uuid.uuid4()  # what it prepares is one change, not yet made
+
 
 def open_turn(ctx: OpContext, message: str) -> Turn:
     request = next(iter(active_requests(ctx)), None)
@@ -353,7 +357,7 @@ def _run(turn: Turn, name: str, arguments: dict[str, Any], ids: list[str]) -> di
     outcome: dict[str, Any] = (
         {"ok": True, "result": dict(_DEFERRED)}
         if turn.deferred and _publishes(name, arguments)
-        else run_operation(ctx, name, arguments)
+        else run_change(ctx, name, arguments)[0]
     )
     ctx.replay = []
     if not turn.quiet:
@@ -659,6 +663,28 @@ def confirm(ctx: OpContext, body: DecideIn) -> tuple[Decided, str]:
     return decide_request(ctx, row, body)
 
 
+def run_change(
+    ctx: OpContext, name: str, arguments: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """An operation applied for good, with what it did in the words of a preview, which the
+    history keeps (``AuditEntry.words``)."""
+    ctx.entry = None
+    outcome = run_operation(ctx, name, arguments)
+    if ctx.entry is None:  # refused, a read, or a simulation
+        return outcome, []
+    effects = _effect(name, outcome["result"], ctx.tz, ctx.session)
+    change = ctx.entry.change_id
+    if CATALOG[name].undoable and change is not None and not recorded(ctx.session, change):
+        ctx.entry.words = ""  # it changed nothing (an element sent again as it is): no line
+    else:
+        ctx.entry.words = " ".join(_ended(effect) for effect in effects)
+    return outcome, effects
+
+
+def _ended(sentence: str) -> str:
+    return sentence if sentence.endswith(".") else f"{sentence}."
+
+
 def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     """Apply a confirmed request: its steps run again, in order, with the identifiers their
     preview created and, with a re-plan, at the time its plan was computed (the same
@@ -677,7 +703,7 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     (``store.request_replan``), not the one its plan answered, and the worker follows it as
     usual."""
     kept = details["kept_activities"]
-    execution = replace(ctx, changed=[])
+    execution = replace(ctx, changed=[], change_id=uuid.uuid4())
     plan = _replan(_asked(details), details["plan_changes"])
     published = plan is not None  # else the plan stays as it is
     # Read before the steps ask for a re-plan of their own.
@@ -691,10 +717,10 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     effects = _replanned(plan)
     for index, step in enumerate(details["plan_changes"], start=1):
         execution.replay = [uuid.UUID(value) for value in step["ids"]]
-        outcome = run_operation(execution, step["name"], step["arguments"])
+        outcome, said = run_change(execution, step["name"], step["arguments"])
         if not outcome["ok"]:
             raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
-        effects += _effect(step["name"], outcome["result"], ctx.tz, ctx.session)
+        effects += said
     execution.replay, execution.now = [], ctx.now
     if not published:
         ctx.changed.extend(execution.changed)
@@ -707,6 +733,9 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     for cause in followed:
         request_replan(ctx.session, ctx.now, cause)
     ctx.changed.extend(execution.changed)
+    if not details["plan_changes"]:  # a re-plan alone: a line of the history too
+        entry = audit(ctx.session, ctx.actor, "op:plan_now", "operation", "-")
+        entry.words = _ended((effects or ["Recalcul du planning"])[0])
     return _told(effects, result, plan != PlanIn())
 
 
@@ -1426,8 +1455,13 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     series it changes and how, the attendance stated, then its journeys (``_journeys``)."""
     items = (result.get(key) for key in ("activity", "first", "series", "reminder"))
     entity: dict[str, Any] = next((item for item in items if item), {})
+    if "undone" in result:
+        kept = [f"Reste : {said}" for said in result["kept"]]
+        return [f"Annulation : {result['undone'].rstrip('.')}", *kept]
     label = entity.get("title") or result.get("title") or result.get("name") or result.get("class")
-    action = "restauration de l'activité" if result.get("restored") else CATALOG[name].label
+    # An element a service sends again (``create_event``) is changed, not added.
+    said = "update_event" if result.get("outcome") == "updated" else name
+    action = "restauration de l'activité" if result.get("restored") else CATALOG[said].label
     if label:
         action += f" « {label} »"
     if condition := result.get("condition") or result.get("removed"):  # set, or deleted

@@ -8,11 +8,13 @@ from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     ColumnElement,
     Date,
     DateTime,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     MetaData,
@@ -178,6 +180,28 @@ class AuditEntry(Base):
     entity: Mapped[str] = mapped_column(String(50))
     entity_id: Mapped[str] = mapped_column(String(64))
     details: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    change_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    """The change it belongs to: one decision of the user, whatever its operations (#80)."""
+    words: Mapped[str | None] = mapped_column(Text)
+    """What it did, as its preview says it."""
+    undone_at: Mapped[datetime | None]
+    undone_by: Mapped[str | None] = mapped_column(String(50))
+
+
+class ChangeRow(Base):
+    """A row a change wrote, before and after it (``planning.history``), so that the change can
+    be undone. Written by the trigger ``record_change`` (revision 0049), which sees SQL
+    statements and cascades as well."""
+
+    __tablename__ = "change_row"
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    """The order of the writes."""
+    change_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    table_name: Mapped[str] = mapped_column(String(63))
+    before: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    """None: the change created the row."""
+    after: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    """None: the change deleted it."""
 
 
 class PhonePositionRow(Base):

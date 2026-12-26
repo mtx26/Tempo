@@ -166,6 +166,21 @@ decides for you. What the assistant already has with your message, such as the t
 coach's proposal waiting for your answer, is not covered. If Claude reads something after
 showing a preview, the preview lapses and Claude shows it again before you answer.
 
+## Undo a change
+
+- « Qu'est-ce qui a changé dans mon planning ? » (*what changed in my plan?*): the changes, newest
+  first, made by Lia, Claude, a service or by hand in Home Assistant's calendar.
+- « Annule ma dernière modification » (*undo my last change*), « annule l'ajout du dentiste »
+  (*undo the dentist I added*): a preview, then your approval, as for any change.
+
+What the change wrote comes back as it was; the plan is then computed again, so a session Tempo
+places may get another time. A request with several changes is undone as a whole. If the same
+activity was changed again since, undo that later change first: Tempo names it. An undone change
+cannot be redone: ask for it again.
+
+Places, residences, settings and imported calendars are shown but not undone, and neither are the
+changes made before version 0.43.0.
+
 ## Tempo's questions and problems
 
 Tempo hands its questions (« Analyse est-il un examen ? », « Tu vas au cours ? », an unknown

@@ -17,6 +17,7 @@ import itertools
 import re
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Annotated, Any, Literal
@@ -116,6 +117,7 @@ from tempo.domain.ops import (
     update_series,
     upsert_from_source,
 )
+from tempo.planning.history import Line, lines, recording, undo, words
 from tempo.planning.proposals import proposal_out
 from tempo.planning.service import (
     PlanningNotConfiguredError,
@@ -187,6 +189,11 @@ class OpContext:
     """The plan the last re-plan published in this context, as computed
     (``service.calculate``): a preview keeps it to publish it as it is once agreed
     (``publish_plan``, user's decision of 19/12, issue #2)."""
+    change_id: uuid.UUID | None = None
+    """The change its operations belong to, undone together (``planning.history``); None: each
+    is a change of its own."""
+    entry: AuditEntry | None = None
+    """The history's entry of the last change run."""
 
     def new_id(self) -> uuid.UUID:
         """Identifier of an entity an operation creates (ids that later steps can name)."""
@@ -213,6 +220,8 @@ class Operation:
     tool: bool = True
     """A tool of the assistants (``tool_definitions``): otherwise only API clients run it, never
     a request (Home Assistant acknowledges what it delivers: user's decision of 19/12)."""
+    undoable: bool = False
+    """What it writes is recorded, to undo it (``planning.history``, issue #80)."""
 
 
 CATALOG: dict[str, Operation] = {}
@@ -227,13 +236,16 @@ def operation(
     replan: bool = False,
     label: str = "modification",
     tool: bool = True,
+    undoable: bool = False,
 ) -> Callable[
     [Callable[[OpContext, Any], dict[str, Any]]], Callable[[OpContext, Any], dict[str, Any]]
 ]:
     def register(
         handler: Callable[[OpContext, Any], dict[str, Any]],
     ) -> Callable[[OpContext, Any], dict[str, Any]]:
-        CATALOG[name] = Operation(name, description, model, handler, mutates, replan, label, tool)
+        CATALOG[name] = Operation(
+            name, description, model, handler, mutates, replan, label, tool, undoable
+        )
         return handler
 
     return register
@@ -859,25 +871,80 @@ def get_sources_status(ctx: OpContext, _: NoInput) -> dict[str, Any]:
 
 class HistoryIn(Strict):
     limit: int = Field(default=20, ge=1)
+    before: datetime | None = Field(
+        default=None, description="Only the changes made before this time (the older ones)"
+    )
 
 
 @operation(
-    "get_history", "Recent audited changes (who changed what, when).", HistoryIn, mutates=False
+    "get_history",
+    "The changes made, newest first: what, by whom (made by hand: ha), when, with the id "
+    "undo_change takes. undoable false: undo_first gives the change to undo before it, if any; "
+    "without it, it cannot be undone.",
+    HistoryIn,
+    mutates=False,
 )
 def get_history(ctx: OpContext, body: HistoryIn) -> dict[str, Any]:
-    rows = ctx.session.scalars(select(AuditEntry).order_by(AuditEntry.at.desc()).limit(body.limit))
-    return {
-        "entries": [
-            {
-                "at": _iso(r.at),
-                "actor": r.actor,
-                "action": r.action,
-                "entity": r.entity,
-                "id": r.entity_id,
-            }
-            for r in rows
-        ]
+    before = None if body.before is None else _local(body.before, ctx.tz)
+    found, more = lines(ctx.session, body.limit, before, preparing=ctx.change_id)
+    return {"entries": [_line_out(ctx, line) for line in found], "more": more}
+
+
+def _line_out(ctx: OpContext, line: Line) -> dict[str, Any]:
+    last = line.entries[-1]
+    out: dict[str, Any] = {
+        "id": str(line.id),
+        "at": _iso(last.at),
+        "actor": last.actor,
+        "text": " ".join(_entry_words(entry) for entry in line.entries),
+        "undoable": line.undoable,
     }
+    if line.undo_first is not None:
+        out["undo_first"] = {
+            "id": str(line.undo_first),
+            "text": words(ctx.session, line.undo_first),
+        }
+    if last.undone_at is not None:
+        out |= {"undone_at": _iso(last.undone_at), "undone_by": last.undone_by}
+    return out
+
+
+def _entry_words(entry: AuditEntry) -> str:
+    """What an entry did; one made before its words were kept: which change it was."""
+    if entry.words is not None:
+        return entry.words
+    if entry.action == "ics_sync":
+        return f"Agenda importé : {len(entry.details['changes'])} changement(s)."
+    operation = CATALOG.get(entry.action.removeprefix("op:"))  # None: one of an older version
+    if entry.action == "proposal_approved":
+        label = "changement d'une source accepté"
+    else:
+        label = "changement du planning" if operation is None else operation.label
+    return f"{label[:1].upper()}{label[1:]}."
+
+
+class UndoIn(Strict):
+    change_id: str = Field(description="id of the change (get_history)")
+
+
+@operation(
+    "undo_change",
+    "Undo a change of the history (get_history), made by anyone, by hand included: what it "
+    "wrote is put back as it was, then the plan is computed again (a movable session may get "
+    "another time). A change made since to the same element is undone first. It cannot be redone.",
+    UndoIn,
+    mutates=True,
+    replan=True,
+    label="annulation du changement",
+)
+def undo_change(ctx: OpContext, body: UndoIn) -> dict[str, Any]:
+    change = parse_id(body.change_id, "change")
+    entries = undo(ctx.session, change, actor=ctx.actor, now=ctx.now)
+    said: dict[bool, list[str]] = {True: [], False: []}
+    for entry in entries:
+        operation = CATALOG.get(entry.action.removeprefix("op:"))
+        said[operation is None or operation.undoable].append(_entry_words(entry))
+    return {"undone": " ".join(said[True]), "kept": said[False]}
 
 
 # --- events ---
@@ -1318,6 +1385,7 @@ def _put(
     mutates=True,
     replan=True,
     label="ajout de l'activité",
+    undoable=True,
 )
 def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     body = body.model_copy(update={"scheduling": _mode(ctx, body)})
@@ -1683,6 +1751,7 @@ def _template_changes(ctx: OpContext, body: EventUpdateIn, row: ActivityRow) -> 
     mutates=True,
     replan=True,
     label="modification de l'activité",
+    undoable=True,
 )
 def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     row = ctx.session.get(ActivityRow, parse_id(body.activity_id, "activity"), with_for_update=True)
@@ -1903,6 +1972,7 @@ class CancelEventIn(Strict):
     mutates=True,
     replan=True,
     label="annulation de",
+    undoable=True,
 )
 def cancel_event(ctx: OpContext, body: CancelEventIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
@@ -1949,6 +2019,7 @@ class SourceElementIn(Strict):
     mutates=True,
     replan=True,
     label="suppression de",
+    undoable=True,
 )
 def delete_event(ctx: OpContext, body: SourceElementIn) -> dict[str, Any]:
     row = ctx.session.scalars(
@@ -1997,6 +2068,7 @@ class ReportIn(Strict):
     mutates=True,
     replan=True,
     label="compte rendu de",
+    undoable=True,
 )
 def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
     row = _activity(ctx, body.activity_id)
@@ -2064,6 +2136,7 @@ class WorkIn(Strict):
     mutates=True,
     replan=True,
     label="travail enregistré sur",
+    undoable=True,
 )
 def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
     try:
@@ -2607,6 +2680,7 @@ def _conditions(ctx: OpContext) -> list[dict[str, Any]]:
     mutates=True,
     replan=True,
     label="condition",
+    undoable=True,
 )
 def set_condition(ctx: OpContext, body: ConditionIn) -> dict[str, Any]:
     activity = None
@@ -2658,6 +2732,7 @@ class ConditionIdIn(Strict):
     mutates=True,
     replan=True,
     label="retrait de la condition",
+    undoable=True,
 )
 def delete_condition(ctx: OpContext, body: ConditionIdIn) -> dict[str, Any]:
     row = ctx.session.get(ConditionRow, parse_id(body.id, "condition"))
@@ -2695,6 +2770,7 @@ class ClassAttendanceIn(Strict):
     mutates=True,
     replan=True,
     label="présence au cours",
+    undoable=True,
 )
 def set_class_attendance(ctx: OpContext, body: ClassAttendanceIn) -> dict[str, Any]:
     lesson = _class(ctx, body.activity_id)
@@ -2759,6 +2835,7 @@ class LocationIntentIn(Strict):
     mutates=True,
     replan=True,
     label="lieu prévu",
+    undoable=True,
 )
 def set_planned_location(ctx: OpContext, body: LocationIntentIn) -> dict[str, Any]:
     place = _known_place(ctx, body.place_id)
@@ -2853,6 +2930,7 @@ class ClearLocationIn(Strict):
     mutates=True,
     replan=True,
     label="retrait du lieu prévu",
+    undoable=True,
 )
 def clear_planned_location(ctx: OpContext, body: ClearLocationIn) -> dict[str, Any]:
     start, end = _local(body.start, ctx.tz), _local(body.end, ctx.tz)
@@ -3239,6 +3317,7 @@ class ReminderIn(Strict):
     ReminderIn,
     mutates=True,
     label="ajout du rappel",
+    undoable=True,
 )
 def create_reminder(ctx: OpContext, body: ReminderIn) -> dict[str, Any]:
     from tempo.domain.ops import validate_rrule
@@ -3267,7 +3346,12 @@ def create_reminder(ctx: OpContext, body: ReminderIn) -> dict[str, Any]:
 
 
 @operation(
-    "cancel_reminder", "Cancel a reminder.", IdIn, mutates=True, label="annulation du rappel"
+    "cancel_reminder",
+    "Cancel a reminder.",
+    IdIn,
+    mutates=True,
+    label="annulation du rappel",
+    undoable=True,
 )
 def cancel_reminder(ctx: OpContext, body: IdIn) -> dict[str, Any]:
     row = ctx.session.get(ReminderRow, parse_id(body.id, "reminder"))
@@ -3290,6 +3374,7 @@ class ExamIn(Strict):
     mutates=True,
     replan=True,
     label="statut d'examen",
+    undoable=True,
 )
 def set_exam(ctx: OpContext, body: ExamIn) -> dict[str, Any]:
     lesson = _class(ctx, body.activity_id)
@@ -3337,6 +3422,7 @@ class PlanIn(Strict):
     "dry_run simulates an alternative without publishing it.",
     PlanIn,
     mutates=True,
+    label="recalcul du planning",
 )
 def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
     if ctx.routing is None:
@@ -3819,15 +3905,18 @@ def run_operation(ctx: OpContext, name: str, arguments: dict[str, Any]) -> dict[
     writes = op.mutates and not (isinstance(body, PlanIn) and body.dry_run)
     try:
         with ctx.session.begin_nested():
-            result = op.handler(ctx, body)
+            change_id = ctx.change_id or uuid.uuid4()
+            with recording(ctx.session, change_id) if op.undoable else nullcontext():
+                result = op.handler(ctx, body)
             if writes:
                 entity, entity_id = _audit_target(result)
-                audit(
+                ctx.entry = audit(
                     ctx.session,
                     ctx.actor,
                     f"op:{name}",
                     entity,
                     entity_id,
+                    change_id=change_id,
                     fields=sorted(arguments),
                 )
                 if op.replan:

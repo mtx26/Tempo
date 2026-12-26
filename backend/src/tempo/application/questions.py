@@ -21,7 +21,7 @@ from typing import Any
 from pydantic import Field, ValidationError
 from sqlalchemy.orm import Session
 
-from tempo.application.requests import DecideIn, Reply, decide_request, local_times
+from tempo.application.requests import DecideIn, Reply, decide_request, local_times, run_change
 from tempo.assistant.catalog import OpContext, OpError, Strict, run_operation, validation_detail
 from tempo.const import LIA_THREAD, QUESTION_CHOICES
 from tempo.db.models import ActivityRow, NotificationRow, ProposalRow
@@ -253,10 +253,12 @@ def _apply(ctx: OpContext, found: Item, choice: str) -> tuple[bool, str]:
             return True, fact
         return False, fact
     before = len(ctx.changed)
+    ctx.change_id = uuid.uuid4()  # one answer, one line of the history
     try:
         with ctx.session.begin_nested():
             for name, arguments in _steps(ctx, found, choice):
-                if not (outcome := run_operation(ctx, name, arguments))["ok"]:
+                outcome, _ = run_change(ctx, name, arguments)
+                if not outcome["ok"]:
                     raise OpError(str(outcome["error"]))
     except OpError as exc:
         del ctx.changed[before:]  # nothing kept
