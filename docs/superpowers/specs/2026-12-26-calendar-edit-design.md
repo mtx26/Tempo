@@ -1,6 +1,6 @@
 # Editing the plan from Home Assistant's calendar — design
 
-Status: waiting for the user's approval.
+Status: approved by the user on 26/12/2026 (issue #77).
 
 ## Why
 
