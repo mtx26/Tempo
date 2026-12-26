@@ -94,8 +94,6 @@ Restent à faire, par les étapes du §13 :
   plans mesurés (§12) ;
 - règle 8 : une même demande peut encore donner plusieurs plans de même coût (issue #40), et un
   plan arrêté par le temps n'est pas dit (issue #60) ;
-- règle 9 : « celle-ci et les suivantes » ne change pas encore la période en cours d'un
-  objectif (issue #41) ;
 - règles 10 et 11 : des avis restent ouverts après la disparition de leur sujet (issue #59), et
   un trajet suivi peut être dit plus d'une fois (issue #61).
 
@@ -199,7 +197,7 @@ Restent à faire, par les étapes du §13 :
   Un geste est un seul changement (une ligne de l'historique, §9), appliqué tout de suite, sans
   aperçu, puis le plan est recalculé. Un ajout
   est à heure fixe (événement personnel, ou entraînement) ; seuls les champs changés sont
-  envoyés ; une occurrence d'une série se change seule, et se supprime seule ou avec les suivantes. Supprimer une
+  envoyés ; une occurrence d'une série se change ou se supprime seule, ou avec les suivantes. Supprimer une
   séance d'étude ou de tâche veut dire « pas à ce moment-là » : une condition évitée stricte de
   son activité couvre ce créneau et ses minutes sont placées ailleurs, le total ne change pas.
   Refusés avec leur raison : une heure pour une seule séance d'un travail découpé, la durée
@@ -742,11 +740,9 @@ Règles du modèle :
   heure, sans déplacer les périodes ni toucher à la période en cours ; la demande est refusée,
   quand l'heure est donnée comme lors d'un changement ultérieur de durée ou de découpage, si
   cette heure ne finit plus dans chaque période (un objectif par mois : le 28 au plus tard) ou
-  si l'objectif devient découpé (issue #41) ; depuis la période en cours d'un objectif, tout
-  changement qui coupe sa série part de la période suivante : celle en cours reste telle
-  quelle, avec son travail, et sans période à venir la demande est refusée (changer aussi la
-  période en cours, voulu par l'utilisateur le 23/12, attend les séries reliées : §13, étape
-  3) ; décisions de l'utilisateur du 21/12, du 22/12 et du 23/12) et les comptes rendus.
+  si l'objectif devient découpé (issue #41) ; « celle-ci et les
+  suivantes » depuis la période en cours d'un objectif change aussi cette période, son heure
+  tenue exceptée ; décisions de l'utilisateur du 21/12, du 22/12 et du 23/12) et les comptes rendus.
 - Étude et tâches (catégories de travail, `const.WORK_CATEGORIES`) : le reste dû = durée −
   somme du `work_log` de l'activité (aucun cache, une seule fonction `domain.ops.logged` et
   `remaining`) ; l'atteindre la termine (`done`) et une
@@ -822,9 +818,14 @@ Règles du modèle :
   occurrence, contrainte `series_id` + `occurrence_key`). Une exception est l'état de la ligne
   de l'occurrence elle-même (annulée : `cancelled` ; modifiée seule : ses champs et
   `user_modified`) : la réexpansion ne recrée ni n'écrase une occurrence existante, une
-  modification de toute la série ne touche pas une occurrence modifiée seule ; « cette
-  occurrence et les suivantes » coupe la série (UNTIL) et en crée une nouvelle. Les lignes
-  annulées restent pour l'historique.
+  modification de toute la série ne touche pas une occurrence modifiée seule. Une série
+  déplacée garde sa règle et l'identité de ses occurrences : son modèle porte le décalage
+  (`shift_minutes`, en heure locale, de l'heure de la règle à l'heure donnée). « Cette
+  occurrence et les suivantes » coupe la série (`ops.split_series`) : la suite a la même règle
+  et reprend les mêmes lignes, exceptions comprises. L'occurrence choisie change aussi quand elle
+  a été modifiée seule ; commencée, elle garde son heure et, hors objectif, sa durée ;
+  terminée, elle ne change pas. Une occurrence que le décalage mettrait dans le passé garde son
+  heure. Les lignes annulées restent pour l'historique.
 
 ### D05 — Cycle de vie d'une activité
 
@@ -2649,8 +2650,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 **Conversation et catalogue**
 
 - **Calendrier modifiable (issue #77, à vérifier).** Testé par les commandes de l'entité et le
-  contrat de l'API ; pas encore par le vrai formulaire, sur le téléphone. « Celui-ci et les suivants » est refusé pour une
-  modification tant que l'opération perd des occurrences (#78). Un événement ajouté sur un jour
+  contrat de l'API ; pas encore par le vrai formulaire, sur le téléphone. Un événement ajouté sur un jour
   passé est enregistré comme fait (§5) ; seule l'annulation de cet ajout l'enlève (§9). Allonger une séance flexible en
   cours est accepté sans effet visible sur le plan.
 - **Page « Tempo » (issue #77, à vérifier).** Essayée dans un Home Assistant réel jetable, au format
@@ -2670,13 +2670,11 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
   réellement perturbé entre-temps).
 - **Contrat de Lia.** `end_turn` accepte encore `said`, ignoré (`api/lia.py:73-77`) : à retirer
   en même temps que dans Lia.
-- **Objectif récurrent (issue #41, ouverte).** « Celle-ci et les suivantes » depuis la période
-  en cours ne change pas encore cette période (décision de l'utilisateur du 23/12, non
-  livrée : une série coupée n'est pas reliée à celle qui lui succède ; étape 3 de la refonte,
-  §13). À vérifier : le résultat de l'opération dit que l'heure change, sans porter l'heure
+- **Objectif récurrent (issue #41, ouverte).** À vérifier : le résultat de l'opération dit que
+  l'heure change, sans porter l'heure
   tenue.
-- **Séries** (à vérifier, aucun test) : déplacer une série ferait réapparaître une occurrence
-  annulée seule auparavant.
+- **Séries.** Le début d'une série déjà coupée ne change plus sa suite : la modifier demande de
+  choisir une occurrence de la suite.
 - **Services connectés** (à vérifier) : deux envois simultanés du même élément (même `source`
   et `external_id`) ne sont pas traités à part ; la contrainte unique
   `activity(source, source_ref)` en fait échouer un, la réponse exacte du second n'est pas
@@ -3204,8 +3202,7 @@ PostgreSQL, Home Assistant.
 2. Séparer la spécification de son journal et écrire la charte au §2 (issue #11).
 3. Activités : un seul contrôle « avant, après » pour la création, la modification, une
    occurrence et un modèle de série, et une table des champs partagée ; les défauts de l'issue
-   #58 passent par lui. Séries : une série coupée reste reliée à celle qui lui succède, ce qui
-   rend possible « celle-ci et les suivantes » depuis la période en cours (issue #41).
+   #58 passent par lui.
 4. Avis et rappels : un avis se ferme quand son sujet disparaît ; rien n'est perdu en silence
    (issue #59).
 5. Planification : une formule de stabilité, les blocs bornés à l'horizon, tout manque dit, un

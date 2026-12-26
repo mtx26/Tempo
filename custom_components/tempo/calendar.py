@@ -270,12 +270,11 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
         recurrence_range: str | None = None,
     ) -> None:
         """Change what the form changes."""
-        if recurrence_range:  # the operation loses occurrences of the series (issue #78)
-            raise _refused("following_not_editable")
         item, shown = self._item(uid)
         changes = form_changes(item, shown, event)
         if changes:
-            target = {"activity_id": item["activity_id"], "scope": "occurrence"}
+            scope = "following" if recurrence_range else "occurrence"
+            target = {"activity_id": item["activity_id"], "scope": scope}
             await self._change(change("update_event", {**target, **changes}))
 
     async def async_delete_event(

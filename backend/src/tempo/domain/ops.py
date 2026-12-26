@@ -187,6 +187,7 @@ TEMPLATE_FIELDS = frozenset(
         "session_max",
         "window_minutes",
         "time_minutes",
+        "shift_minutes",
         "per",
         "place_id",
         "notes",
@@ -268,21 +269,32 @@ def recurrence_starts(
     return found
 
 
+def _shift(series: RecurrenceSeriesRow) -> timedelta:
+    """How far the series was moved from its rule, on the local clock (template
+    ``shift_minutes``): its rule and the keys of its occurrences never change, so none is lost."""
+    return timedelta(minutes=int(series.template.get("shift_minutes") or 0))
+
+
+def _start(series: RecurrenceSeriesRow, key: str) -> datetime:
+    """When the occurrence ``key`` of the series starts."""
+    return (datetime.fromisoformat(key) + _shift(series)).replace(tzinfo=ZoneInfo(series.timezone))
+
+
 def occurrences(series: RecurrenceSeriesRow, start: datetime, end: datetime) -> list[Occurrence]:
-    tz = ZoneInfo(series.timezone)
-    return [
-        Occurrence(occurrence_key(local), local)
-        for local in recurrence_starts(series.rrule, series.dtstart, tz, start, end)
-    ]
+    tz, shift, day = ZoneInfo(series.timezone), _shift(series), timedelta(days=1)
+    ruled = recurrence_starts(
+        series.rrule, series.dtstart, tz, start - shift - day, end - shift + day
+    )
+    found = [Occurrence(key, _start(series, key)) for key in map(occurrence_key, ruled)]
+    return [o for o in found if start <= o.start.astimezone(UTC) < end]
 
 
 def starts_from(series: RecurrenceSeriesRow, start: datetime) -> bool:
     """Whether the series still has an occurrence starting at or after ``start``."""
     tz = ZoneInfo(series.timezone)
     rule = _recurrence_rule(series.rrule, series.dtstart.astimezone(tz))
-    start_utc = start.astimezone(UTC)
-    later = rule.xafter(start.astimezone(tz) - timedelta(days=1), inc=True)
-    return any(local.astimezone(UTC) >= start_utc for local in later)
+    later = rule.xafter(start.astimezone(tz) - _shift(series) - timedelta(days=1), inc=True)
+    return any(_start(series, occurrence_key(o)).astimezone(UTC) >= start for o in later)
 
 
 def validate_rrule(rule: str) -> str:
@@ -339,7 +351,7 @@ def expand_series(
         )
     )
     created = 0
-    for occurrence in occurrences(series, max(series.dtstart, now), now + CALENDAR_FUTURE):
+    for occurrence in occurrences(series, now, now + CALENDAR_FUTURE):
         if occurrence.key in existing:
             continue
         row = ActivityRow(
@@ -407,8 +419,8 @@ def _future_rows(
 
 
 def continuation_rule(series: RecurrenceSeriesRow, from_key: str) -> str:
-    """Rule of the series that replaces ``series`` from occurrence ``from_key`` (moved, or
-    "this and following"): same bounds, UNTIL unchanged, COUNT reduced by the occurrences
+    """Rule of the series that continues ``series`` from occurrence ``from_key`` ("this and
+    following"): same bounds, UNTIL unchanged, COUNT reduced by the occurrences
     before ``from_key``. ``from_key`` is always a materialised occurrence of ``series``, so at
     least one occurrence is left; only the occurrences before it are enumerated."""
     parts = series.rrule.split(";")
@@ -426,6 +438,33 @@ def continuation_rule(series: RecurrenceSeriesRow, from_key: str) -> str:
     return ";".join(f"COUNT={left}" if p.upper().startswith("COUNT=") else p for p in parts)
 
 
+def split_series(
+    session: Session, series: RecurrenceSeriesRow, from_key: str, now: datetime
+) -> RecurrenceSeriesRow:
+    """The series of occurrence ``from_key`` and the following ones, to change apart: the same
+    rule, and the same occurrences, those changed or cancelled alone included. ``series``
+    itself when it has none before."""
+    tz = ZoneInfo(series.timezone)
+    rule = _recurrence_rule(series.rrule, series.dtstart.astimezone(tz))
+    if occurrence_key(next(iter(rule))) >= from_key:
+        return series
+    new = RecurrenceSeriesRow(
+        rrule=continuation_rule(series, from_key),
+        dtstart=datetime.fromisoformat(from_key).replace(tzinfo=tz),
+        timezone=series.timezone,
+        template=series.template,
+    )
+    session.add(new)
+    session.flush()
+    session.execute(
+        update(ActivityRow)
+        .where(ActivityRow.series_id == series.id, ActivityRow.occurrence_key >= from_key)
+        .values(series_id=new.id)
+    )
+    end_series_before(session, series, from_key, now)
+    return new
+
+
 def end_series_before(
     session: Session, series: RecurrenceSeriesRow, from_key: str, now: datetime
 ) -> None:
@@ -437,7 +476,7 @@ def end_series_before(
     series.rrule = ";".join(parts)
     for row in _future_rows(session, series, from_key):
         close(session, row, "cancelled")
-    if cut <= now:
+    if not starts_from(series, now):
         series.ended_at = now
 
 
@@ -453,7 +492,8 @@ def update_series(
     session: Session, series: RecurrenceSeriesRow, changes: dict[str, Any], now: datetime
 ) -> int:
     """Change the whole series: future occurrences not changed alone (``user_modified``) are
-    rebuilt, with the series' time (``time_minutes``)."""
+    rebuilt, with the series' time (``shift_minutes``, ``time_minutes``). One the move would
+    start in the past keeps its start."""
     unknown = set(changes) - TEMPLATE_FIELDS
     if unknown:
         raise DomainError(f"champs inconnus : {', '.join(sorted(unknown))}")
@@ -462,7 +502,8 @@ def update_series(
     for row in _future_rows(session, series, None):
         if row.earliest_start_at < now or row.user_modified:
             continue
-        _apply_template(row, series.template, row.earliest_start_at)
+        start = _start(series, row.occurrence_key or "")
+        _apply_template(row, series.template, start if start >= now else row.earliest_start_at)
         _series_time(session, row, series)
         updated += 1
     session.flush()

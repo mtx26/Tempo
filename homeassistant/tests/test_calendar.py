@@ -384,16 +384,16 @@ async def test_what_the_form_showed_stays_after_a_replan(
     assert avoided[1]["ranges"] == [{"from": "2026-11-23T13:00", "to": "2026-11-23T14:30"}]
 
 
-async def test_this_and_the_following_are_not_changed_together(
+async def test_this_and_the_following_are_changed_together(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:
     planning = await _form(hass, aioclient_mock, {**DENTIST, "series_id": "s"})
-    with pytest.raises(HomeAssistantError) as refused:
-        await planning.async_update_event(
-            DENTIST_UID, _saved(DENTIST, summary="x"), "x", "THISANDFUTURE"
-        )
-    assert refused.value.translation_key == "following_not_editable"
-    assert _sent(aioclient_mock) == []
+    await planning.async_update_event(
+        DENTIST_UID, _saved(DENTIST, summary="x"), "x", "THISANDFUTURE"
+    )
+    assert _sent(aioclient_mock) == [
+        ("update_event", {"activity_id": "dentist", "scope": "following", "title": "x"})
+    ]
 
 
 async def test_an_event_is_cancelled_alone_or_with_the_following(
