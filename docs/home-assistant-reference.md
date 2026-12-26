@@ -268,7 +268,7 @@ computed again.
 | Change | Only the fields you change. A flexible event or training moved is held at that time. |
 | Delete an event or a training | Cancelled, kept in the history. |
 | Delete a study or task session | « Not at that time »: its minutes are planned elsewhere, the total work is unchanged. |
-| An event of a series | Home Assistant asks: this one, or this one and the following. Both work to delete; only « this one » to change ([#78](https://github.com/mtx26/Tempo/issues/78)). |
+| An event of a series | Home Assistant asks: this one, or this one and the following. The following ones take the new day and time too; one already changed or deleted alone stays so, and one already begun keeps its time. |
 
 - The location is a place Tempo knows, by name or alias. An unknown one is refused: tell the
   assistant where it is first.

@@ -209,9 +209,6 @@
     },
     "change_unknown": {
       "message": "Tempo did not answer in time: the change may still be applied. Check the calendar before trying again."
-    },
-    "following_not_editable": {
-      "message": "Changing this event and the following ones is not possible here yet: change this one alone, or delete them and add the series again."
     }
   }
 }

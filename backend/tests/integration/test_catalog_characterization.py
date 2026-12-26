@@ -98,9 +98,7 @@ def test_update_event_on_the_whole_series_changes_future_occurrences_only(
     assert sorted(a["title"] for a in seen if a["title"] in {"Chant", "Solfège"}) == ["Chant"] * 3
 
 
-def test_update_event_moving_a_whole_series_replaces_it_from_the_next_occurrence(
-    session: Session,
-) -> None:
+def test_update_event_moving_a_whole_series_moves_its_occurrences(session: Session) -> None:
     seed(session)
     rows = _series(session)
     moved = ok(
@@ -110,19 +108,11 @@ def test_update_event_moving_a_whole_series_replaces_it_from_the_next_occurrence
         scope="series",
         start="2026-12-08T20:00",
     )
-    assert moved["series_id"] != moved["previous_series_id"]
-    rows_now = list(
-        session.scalars(select(ActivityRow).order_by(ActivityRow.earliest_start_at)).unique().all()
-    )
-    old = [r for r in rows_now if str(r.series_id) == moved["previous_series_id"]]
-    new = [r for r in rows_now if str(r.series_id) == moved["series_id"] and r.status == "active"]
-    assert [r.status for r in old] == ["cancelled"] * 4  # the old series ends at the first date
-    assert {r.earliest_start_at.astimezone(TZ).hour for r in new} == {20}
-    # The four original dates are all covered by the new series, which keeps the bound of the
-    # original rule (test_moving_a_whole_series_keeps_its_bounds).
-    assert {r.earliest_start_at.astimezone(TZ).date() for r in old} <= {
-        r.earliest_start_at.astimezone(TZ).date() for r in new
-    }
+    assert moved["series_id"] == str(rows[0].series_id) and "previous_series_id" not in moved
+    dates = [at(day, 20) for day in (8, 15, 22, 29)]
+    assert _active(session, moved["series_id"]) == dates
+    ours = select(ActivityRow.id).where(ActivityRow.series_id.is_not(None))
+    assert set(session.scalars(ours)) == {r.id for r in rows}  # the same rows
 
 
 def _active(session: Session, series_id: str) -> list[datetime]:
@@ -137,8 +127,8 @@ def _active(session: Session, series_id: str) -> list[datetime]:
 
 
 def test_moving_a_whole_series_keeps_its_bounds(session: Session) -> None:
-    """A series of 4 moved after its first occurrence keeps its 3 remaining occurrences, no
-    more; a series bounded by UNTIL never goes past it."""
+    """A series of 4 moved after its first occurrence keeps it, and its 3 others, no more; a
+    series bounded by UNTIL never goes past it."""
     seed(session)
     later = NOW + timedelta(days=2)  # Wednesday 9/12: the first Tuesday is over
     counted = _series(session)
@@ -150,7 +140,12 @@ def test_moving_a_whole_series_keeps_its_bounds(session: Session) -> None:
         scope="series",
         start="2026-12-15T20:00",
     )
-    assert _active(session, moved["series_id"]) == [at(15, 20), at(22, 20), at(29, 20)]
+    assert _active(session, moved["series_id"]) == [
+        at(8, 19),
+        at(15, 20),
+        at(22, 20),
+        at(29, 20),
+    ]
     until = "FREQ=WEEKLY;BYDAY=TH;UNTIL=20261224T235900"
     bounded = ok(
         session,

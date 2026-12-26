@@ -260,8 +260,11 @@ def _put_back(session: Session, rows: list[ChangeRow], now: datetime) -> None:
         first.setdefault(key, row.before)
         last[key] = row.after
     keys = sorted(first, key=lambda key: ORDER.index(key[0]))
-    for table, value in reversed(keys):  # created: removed, a row before those it refers to
-        if first[table, value] is None and last[table, value] is not None:
+    # Created: removed, a row before those it refers to; a series once the occurrences it took
+    # are back in theirs.
+    created = [k for k in reversed(keys) if first[k] is None and last[k] is not None]
+    for table, value in created:
+        if table != "recurrence_series":
             _remove(session, table, value)
     session.flush()
     for table, value in keys:
@@ -279,6 +282,10 @@ def _put_back(session: Session, rows: list[ChangeRow], now: datetime) -> None:
         if changed:
             _write(session, table, changed, insert=False, value=value)
     session.expire_all()
+    for table, value in created:
+        if table == "recurrence_series":
+            _remove(session, table, value)
+    session.flush()
     for table, value in keys:
         if table == "recurrence_series" and first[table, value] is not None:
             series = session.get(RecurrenceSeriesRow, uuid.UUID(value))

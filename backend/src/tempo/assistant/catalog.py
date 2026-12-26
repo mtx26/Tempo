@@ -97,22 +97,25 @@ from tempo.domain.ops import (
     RULES,
     SHORTEST_PERIOD,
     DomainError,
+    Occurrence,
     ask_to_confirm,
     cancel_series,
     close,
     complete_block,
-    continuation_rule,
     create_series,
     delete_activity,
     end_series_before,
+    expand_series,
     given_at,
     given_time,
     logged,
+    occurrences,
     period_start,
     protected,
     record_work,
     remaining,
     set_conditions,
+    split_series,
     starts_from,
     update_series,
     upsert_from_source,
@@ -1693,6 +1696,7 @@ def _apply_time_changes(
                 raise OpError("indiquez l'heure à laquelle l'activité devient fixe")
             begin = _local(chosen, ctx.tz)
             row.earliest_start_at, row.latest_end_at = begin, begin + _length(row)
+            set_conditions(ctx.session, row.id, "time", True, [])  # no longer held
             row.place(None)
         elif not window:
             raise OpError("indiquez la fenêtre dans laquelle Tempo peut la placer")
@@ -1870,52 +1874,88 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     window = int(template.get("window_minutes") or 0)
     if free and not goal and not moved and 0 < window < (body.duration_minutes or 0):
         raise OpError("fenêtre plus courte que la durée")
-    if body.scope == "series" and not moved:
-        updated = update_series(ctx.session, series, changes, ctx.now)
-        return {
-            "series_id": str(series.id),
-            "occurrences_updated": updated,
-            "series": _shared(series.template),
-            **told,
-        }
-    # Time change of the series, or "this and following": split the series.
-    if moved and template.get("scheduling") == "flexible":
-        template["time_minutes"] = 0  # a time given: each occurrence held there (#43)
-    begins = row
-    under_way = goal and row.earliest_start_at < ctx.now
-    if body.scope == "series" or under_way:
-        # From the first occurrence to come: a period of a goal under way stays as it is.
-        coming = ctx.session.scalars(
-            select(ActivityRow)
-            .where(
+    if template.get("scheduling") == "fixed":
+        changes["time_minutes"] = None  # no longer held: at its own time
+    following, begun = body.scope == "following", _begun(row, ctx.now, goal=goal)
+    over = row.latest_end_at is not None and row.latest_end_at <= ctx.now
+    # Begun, the one chosen keeps its time and takes the rest; over, it stays as it is.
+    alone = body
+    if begun:
+        timeless: dict[str, Any] = {"start": None, "clear_time": False, "scheduling": None}
+        length = timedelta(minutes=body.duration_minutes or 0)
+        if row.scheduling == "fixed" and row.earliest_start_at + length <= ctx.now:
+            timeless["duration_minutes"] = None  # already longer than that
+        alone = body.model_copy(update=timeless)
+    kept = begun and (over or not _template_changes(ctx, alone, row))
+    if series.ended_at is not None or not starts_from(series, ctx.now):
+        timed = body.start is not None or body.clear_time
+        if (begun and (kept or timed)) if following else (begun or row.user_modified):
+            raise OpError("série sans occurrence à venir : rien à modifier")
+    first = None
+    if moved and body.start is not None:
+        first = _local(body.start, ctx.tz)
+        if following and not begun and first < ctx.now:
+            raise OpError("horaire déjà passé : donnez une heure à venir")
+        changes["shift_minutes"] = _series_shift(ctx, series, row, first, begun=begun)
+        if template.get("scheduling") == "flexible":
+            changes["time_minutes"] = 0  # a time given: each occurrence held there (#43)
+    whole = series
+    if following:
+        series = split_series(ctx.session, series, row.occurrence_key or "", ctx.now)
+    updated = update_series(ctx.session, series, changes, ctx.now)
+    expand_series(ctx.session, series, ctx.now, ctx.new_id)
+    # The one chosen, when not rebuilt with the others: begun, its window open or changed alone.
+    own = row.user_modified
+    apart = own or row.earliest_start_at < ctx.now
+    if apart and not kept and (following or not (begun or own)):
+        _apply_event_changes(ctx, row, alone)
+        row.user_modified = own  # changed with its series
+        updated += 1
+    if begun and (following or moved):  # told from the first one to come
+        first = ctx.session.scalar(
+            select(func.min(ActivityRow.earliest_start_at)).where(
                 ActivityRow.series_id == series.id,
                 ActivityRow.status == "active",
+                ActivityRow.user_modified.is_(False),
                 ActivityRow.earliest_start_at >= ctx.now,
             )
-            .order_by(ActivityRow.occurrence_key)
-        ).first()
-        if coming is None and under_way:
-            raise OpError("objectif sans période à venir : rien à modifier après celle en cours")
-        begins = coming or row
-    key = begins.occurrence_key or ""
-    first = _local(body.start, ctx.tz) if moved and body.start else begins.earliest_start_at
-    rule = continuation_rule(series, key)
-    end_series_before(ctx.session, series, key, ctx.now)
-    new = create_series(
-        ctx.session,
-        rule=rule,
-        first_start=first,
-        tz=ctx.tz,
-        template=template,
-        now=ctx.now,
-        new_id=ctx.new_id,
-    )
+        )
+    elif following and not moved:
+        first = row.earliest_start_at
     return {
-        "previous_series_id": str(series.id),
-        "series_id": str(new.id),
-        "series": _shared(template, first),
+        **({} if series is whole else {"previous_series_id": str(whole.id)}),
+        "series_id": str(series.id),
+        "occurrences_updated": updated,
+        "series": _shared(series.template, first),
         **told,
     }
+
+
+def _begun(row: ActivityRow, now: datetime, *, goal: bool) -> bool:
+    """Whether an occurrence of a series has begun: a period of a goal or a fixed event, at its
+    start; a flexible event at its planned time, its window being open before."""
+    if goal or row.scheduling == "fixed":
+        return row.earliest_start_at < now
+    over = row.latest_end_at is not None and row.latest_end_at <= now
+    return over or (row.start_at is not None and row.start_at < now)
+
+
+def _series_shift(
+    ctx: OpContext, series: RecurrenceSeriesRow, row: ActivityRow, start: datetime, *, begun: bool
+) -> int:
+    """How far a time given to a series moves it from its rule, in minutes on the local clock:
+    the time is that of the occurrence chosen or, once begun, of the one of the nearest day."""
+    key, local = row.occurrence_key or "", start.astimezone(ctx.tz)
+    if begun:
+        year = timedelta(days=366)
+        near = occurrences(series, start - year, start + year)
+        key = min(
+            near,
+            key=lambda o: (abs(o.start.date() - local.date()), o.key != key, abs(o.start - local)),
+            default=Occurrence(key, start),
+        ).key
+    wall = local.replace(tzinfo=None) - datetime.fromisoformat(key)
+    return int(wall.total_seconds() // 60)
 
 
 def _goal_time(ctx: OpContext, per: str, start: datetime) -> int:

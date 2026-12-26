@@ -698,7 +698,7 @@ def test_a_time_given_to_a_whole_goal_holds_each_week_at_that_time(session: Sess
 
 def test_a_time_given_from_one_period_of_a_goal_on(session: Session) -> None:
     """Issue #41: « this one and the following » on a recurring goal. From the week under way,
-    that week stays as it is (never cancelled: its work is logged on it) and the weeks to come
+    that week keeps its time (never cancelled: its work is logged on it) and the weeks to come
     are held; from a week to come, that week and the following ones are held, the weeks before
     it keep the time they had."""
     seed(session)
@@ -722,7 +722,7 @@ def test_a_time_given_from_one_period_of_a_goal_on(session: Session) -> None:
     )
     session.refresh(under_way)
     assert under_way.status == "active" and time_of(session, str(under_way.id)) == []
-    weeks = goal_weeks(session, uuid.UUID(told["series_id"]))
+    _, *weeks = goal_weeks(session, uuid.UUID(told["series_id"]))
     assert [w.earliest_start_at for w in weeks[:2]] == [at(14, 0), at(21, 0)]
     assert time_of(session, str(weeks[0].id)) == [
         [{"from": "2026-12-15T18:00", "to": "2026-12-15T19:00"}]
@@ -742,15 +742,19 @@ def test_a_time_given_from_one_period_of_a_goal_on(session: Session) -> None:
     assert time_of(session, str(moved[0].id)) == [
         [{"from": "2026-12-23T10:00", "to": "2026-12-23T11:00"}]
     ]
-    # Its first series now ends with the week under way: with no week to come, nothing is
-    # split from it and it is never lost.
-    assert "sans période à venir" in err(
-        session,
-        "update_event",
-        activity_id=str(under_way.id),
-        scope="following",
-        start="2026-12-15T18:00",
-    )
+    # Asked again from the week under way, it still reaches the week left after it.
+    request: dict[str, Any] = {
+        "activity_id": str(under_way.id),
+        "scope": "following",
+        "start": "2026-12-16T09:00",
+    }
+    ok(session, "update_event", **request)
+    assert time_of(session, str(weeks[0].id)) == [
+        [{"from": "2026-12-16T09:00", "to": "2026-12-16T10:00"}]
+    ]
+    # That week in a series of its own, no week to come is left to hold: said.
+    ok(session, "update_event", activity_id=str(weeks[0].id), scope="following", title="Algèbre")
+    assert "sans occurrence à venir" in err(session, "update_event", **request)
     session.refresh(under_way)
     assert under_way.status == "active"
 

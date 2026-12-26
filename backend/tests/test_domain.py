@@ -70,7 +70,7 @@ def test_rrule_frequency_is_checked_case_insensitively(rule: str) -> None:
 def test_series_preserves_wall_time_and_bounds_across_dst(rule: str, days: list[int]) -> None:
     tz = ZoneInfo("Europe/Brussels")
     start = datetime(2027, 3, 26, 9, tzinfo=tz)
-    series = RecurrenceSeriesRow(timezone=tz.key, dtstart=start, rrule=rule)
+    series = RecurrenceSeriesRow(template={}, timezone=tz.key, dtstart=start, rrule=rule)
     result = occurrences(series, start, start + timedelta(days=10))
     assert [item.start.day for item in result] == days
     assert all(item.start.hour == 9 and item.key.endswith("T09:00") for item in result)
@@ -82,7 +82,7 @@ def test_series_expansion_is_bounded_by_its_window_only() -> None:
     start = datetime(2026, 12, 7, 0, tzinfo=tz)
     hours = ",".join(str(hour) for hour in range(24))
     series = RecurrenceSeriesRow(
-        timezone=tz.key, dtstart=start, rrule=f"FREQ=DAILY;BYHOUR={hours};BYMINUTE=0"
+        template={}, timezone=tz.key, dtstart=start, rrule=f"FREQ=DAILY;BYHOUR={hours};BYMINUTE=0"
     )
     assert len(occurrences(series, start, start + timedelta(days=30))) == 30 * 24
 
@@ -90,7 +90,7 @@ def test_series_expansion_is_bounded_by_its_window_only() -> None:
 def test_cut_series_can_still_expand_before_cut(monkeypatch: pytest.MonkeyPatch) -> None:
     tz = ZoneInfo("Europe/Brussels")
     start = datetime(2027, 3, 26, 9, tzinfo=tz)
-    series = RecurrenceSeriesRow(timezone=tz.key, dtstart=start, rrule="FREQ=DAILY")
+    series = RecurrenceSeriesRow(template={}, timezone=tz.key, dtstart=start, rrule="FREQ=DAILY")
     with Session() as session:
         monkeypatch.setattr(session, "scalars", lambda _: [])
         end_series_before(session, series, "2027-03-28T09:00", start)
@@ -115,14 +115,16 @@ def test_cut_series_can_still_expand_before_cut(monkeypatch: pytest.MonkeyPatch)
 def test_continuation_keeps_the_bounds_of_the_series(rule: str, key: str, expected: str) -> None:
     tz = ZoneInfo("Europe/Brussels")
     start = datetime(2027, 3, 26, 9, tzinfo=tz)  # across the clock change of 28/3
-    series = RecurrenceSeriesRow(timezone=tz.key, dtstart=start, rrule=rule)
+    series = RecurrenceSeriesRow(template={}, timezone=tz.key, dtstart=start, rrule=rule)
     assert continuation_rule(series, key) == expected
 
 
 def test_continuation_of_a_long_series_enumerates_only_its_past() -> None:
     tz = ZoneInfo("Europe/Brussels")
     start = datetime(2027, 3, 26, 9, tzinfo=tz)
-    series = RecurrenceSeriesRow(timezone=tz.key, dtstart=start, rrule="FREQ=DAILY;COUNT=3000000")
+    series = RecurrenceSeriesRow(
+        template={}, timezone=tz.key, dtstart=start, rrule="FREQ=DAILY;COUNT=3000000"
+    )
     began = time.monotonic()
     assert continuation_rule(series, "2027-03-28T09:00") == "FREQ=DAILY;COUNT=2999998"
     assert time.monotonic() - began < 1
