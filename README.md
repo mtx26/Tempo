@@ -7,7 +7,7 @@
 [![Home Assistant 2026.11+](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5.svg)](https://www.home-assistant.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Tempo is a self-hosted personal planner that you manage only through conversation, by text or
+Tempo is a self-hosted personal planner that you manage through conversation, by text or
 voice, with [Lia](https://github.com/mtx26/Lia), a conversational assistant for
 [Home Assistant](https://www.home-assistant.io/), or with Claude. It combines your university
 timetable, study workload, tasks, sports training and competitions, personal events, places and
@@ -16,7 +16,7 @@ when to leave.
 
 ## Features
 
-- **Conversation only.** You create, move, give a time to or cancel items and ask about the plan in natural language; each change is previewed and applied once you agree.
+- **Conversation first.** You create, move, give a time to or cancel items and ask about the plan in natural language; each change is previewed and applied once you agree. Small changes can also be made by hand in Home Assistant's calendar, applied at once.
 - **Fixed and flexible.** Classes and commitments from your Home Assistant calendars, and competitions, are fixed; study, tasks and training are placed around them.
 - **Deadlines.** Study and tasks are split into sessions spread before their deadline, never after it without your approval.
 - **Transport.** Trips between commitments are mandatory and routed door to door on Belgian public transport by a self-hosted MOTIS.

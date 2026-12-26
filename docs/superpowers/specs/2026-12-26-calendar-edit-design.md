@@ -36,7 +36,8 @@ design once A is in service.
 - **Delete:** an event or a training is cancelled (`cancel_event`, kept in history). A study or
   task session: `clear_time`, then an avoided strict condition of its activity on that slot.
 - **Recurring:** Home Assistant asks « this one » or « this one and the following », mapped to
-  `occurrence` and `following`.
+  `occurrence` and `following`. After review: « following » works to delete only; to change, it is
+  refused until the operation stops losing occurrences (#78).
 - A change is applied at once; the existing re-plan follows. Home Assistant then refreshes.
 - The backend's refusal is shown as it is (time already past, race made flexible, etc.).
 

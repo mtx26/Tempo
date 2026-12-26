@@ -197,7 +197,7 @@ Restent à faire, par les étapes du §13 :
   (`create_event`, `update_event`, `cancel_event`), dont les règles et les refus s'appliquent.
   Le changement est appliqué tout de suite, sans aperçu, puis le plan est recalculé. Un ajout
   est à heure fixe (événement personnel, ou entraînement) ; seuls les champs changés sont
-  envoyés ; une occurrence d'une série se change seule ou avec les suivantes. Supprimer une
+  envoyés ; une occurrence d'une série se change seule, et se supprime seule ou avec les suivantes. Supprimer une
   séance d'étude ou de tâche veut dire « pas à ce moment-là » : une condition évitée stricte de
   son activité couvre ce créneau et ses minutes sont placées ailleurs, le total ne change pas.
   Refusés avec leur raison : une heure pour une seule séance d'un travail découpé, la durée
@@ -2597,7 +2597,10 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 - **Calendrier modifiable (issue #77, à vérifier).** Testé par les commandes de l'entité et le
   contrat de l'API ; pas encore par le vrai formulaire, sur le téléphone. Supprimer une séance de
   travail fait deux opérations (heure donnée levée, puis créneau évité) : si la seconde échoue, le
-  formulaire dit l'erreur et la première reste.
+  formulaire dit l'erreur et la première reste. « Celui-ci et les suivants » est refusé pour une
+  modification tant que l'opération perd des occurrences (#78). Un événement ajouté sur un jour
+  passé est enregistré comme fait (§4) et ne se supprime plus. Allonger une séance flexible en
+  cours est accepté sans effet visible sur le plan.
 - **Aperçu publié tel quel (issue #2, ouverte).** Le `planned_at` d'un plan confirmé est
   l'heure de l'aperçu : la fraîcheur affichée et le recalcul périmé du worker se
   comptent depuis ce calcul (`planning/service.py:1172`, `:1263`). Défaut conservé :

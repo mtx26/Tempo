@@ -57,7 +57,7 @@ known places to `/v1/zones` and the events of the ticked calendars to `/v1/calen
   For the rest, Home Assistant only displays the plan and holds the technical setup.
   [Connected services](connected-services.md) write only their own items, through the same
   operations as the conversation.
-- **Preview first.** Every change, even a single creation, is shown as a preview and applied only
+- **Preview first.** Every change asked in conversation, even a single creation, is shown as a preview and applied only
   when you confirm it ([Confirm a change](usage.md#confirm-a-change)).
 - **Nothing invented.** Tempo uses only the times, durations, places, coordinates, trips and
   results it actually has, and says when a plan is partial. Its explanations (why something is

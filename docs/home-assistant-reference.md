@@ -78,7 +78,8 @@ older than Tempo 0.22.0 keeps `calendar.tempo`.
 | `calendar.tempo_planning` (Planning / Planning) | The rest of what Tempo creates: events, competitions, study sessions and tasks. Never an imported class (filtered by its provenance). |
 | `todo.tempo_tasks` (Tasks / Tâches) | The remaining work: open study and task activities. |
 
-Each event is in one calendar only. An event's identifier (`uid`) is the plan item's identifier.
+Each event is in one calendar only. An event's identifier (`uid`) is the plan item's identifier with its start
+and end: it changes when the item moves.
 
 A planning event's description lists, in French:
 
@@ -240,7 +241,7 @@ computed again.
 | Change | Only the fields you change. A flexible event or training moved is held at that time. |
 | Delete an event or a training | Cancelled, kept in the history. |
 | Delete a study or task session | « Not at that time »: its minutes are planned elsewhere, the total work is unchanged. |
-| An event of a series | Home Assistant asks: this one, or this one and the following. |
+| An event of a series | Home Assistant asks: this one, or this one and the following. Both work to delete; only « this one » to change ([#78](https://github.com/mtx26/Tempo/issues/78)). |
 
 - The location is a place Tempo knows, by name or alias. An unknown one is refused: tell the
   assistant where it is first.

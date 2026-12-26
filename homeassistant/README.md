@@ -5,7 +5,7 @@ integration itself is in [`custom_components/tempo`](../custom_components/tempo)
 repository root, where HACS looks for it.
 
 The integration is the Home Assistant interface to the [Tempo](../README.md) backend. It shows
-the plan as read-only entities, relays the backend's notifications and sends the phone's real
+the plan (its calendars take small changes by hand), relays the backend's notifications and sends the phone's real
 position to the backend. It contains no planning logic.
 
 - Install and configure: [Set up the Home Assistant integration](../docs/home-assistant.md).

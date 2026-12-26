@@ -118,7 +118,9 @@ def item_to_event(item: dict[str, Any]) -> CalendarEvent | None:
         summary=str(item.get("title") or TYPE_LABELS.get(str(item.get("type")), "Tempo")),
         description=describe_item(item),
         location=item.get("location") or None,
-        uid=str(item["id"]) if item.get("id") is not None else None,
+        # With its times: Tempo moves a session under the same identifier, and what is saved is a
+        # change to the event as the form showed it.
+        uid=f"{item['id']}|{item['start']}|{item['end']}" if item.get("id") is not None else None,
         # Home Assistant then asks « this one » or « and the following » (never for a goal of
         # work: its sessions are placed by Tempo).
         recurrence_id=str(item["start"])
@@ -190,7 +192,8 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
                 | CalendarEntityFeature.UPDATE_EVENT
                 | CalendarEntityFeature.DELETE_EVENT
             )
-        self._displayed: dict[str, dict[str, Any]] = {}
+        self._displayed: dict[str, tuple[dict[str, Any], CalendarEvent]] = {}
+        """What the calendar showed, by ``uid``."""
 
     def _shows(self, item: dict[str, Any]) -> bool:
         return calendar_of(item) == self._attr_translation_key
@@ -222,17 +225,16 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
             ) from err
         shown = [item for item in items if self._shows(item)]
         now = dt_util.utcnow()
-        # The items of the other ranges on screen stay; those over go (a re-plan renews the
-        # identifiers: without this they would pile up).
+        found = [(item, event) for item in shown if (event := item_to_event(item)) is not None]
+        # What a form still open shows stays, other ranges included; what is over goes.
         self._displayed = {
-            uid: item
-            for uid, item in self._displayed.items()
-            if (end := parse_dt(item.get("end"))) is not None and end > now
-        } | {str(item["id"]): item for item in shown if item.get("id") is not None}
-        events = [event for item in shown if (event := item_to_event(item)) is not None]
+            uid: (item, event)
+            for uid, (item, event) in self._displayed.items()
+            if event.end_datetime_local > now
+        } | {event.uid: (item, event) for item, event in found if event.uid is not None}
         return [
             e
-            for e in events
+            for _, e in found
             if e.end_datetime_local > start_date and e.start_datetime_local < end_date
         ]
 
@@ -267,10 +269,12 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
         recurrence_range: str | None = None,
     ) -> None:
         """Change what the form changes."""
+        if recurrence_range:  # the operation loses occurrences of the series (issue #78)
+            raise _refused("following_not_editable")
         item, shown = self._item(uid)
         changes = form_changes(item, shown, event)
         if changes:
-            target = {"activity_id": item["activity_id"], "scope": _scope(recurrence_range)}
+            target = {"activity_id": item["activity_id"], "scope": "occurrence"}
             await self._change(("update_event", {**target, **changes}))
 
     async def async_delete_event(
@@ -284,8 +288,8 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
         item, shown = self._item(uid)
         activity = item["activity_id"]
         if item.get("type") not in WORK_KINDS:
-            target = {"activity_id": activity, "scope": _scope(recurrence_range)}
-            await self._change(("cancel_event", target))
+            scope = "following" if recurrence_range else "occurrence"
+            await self._change(("cancel_event", {"activity_id": activity, "scope": scope}))
             return
         start, end = shown.start_datetime_local, shown.end_datetime_local
         if start <= dt_util.utcnow():
@@ -295,17 +299,27 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
             "to": f"{end:%Y-%m-%dT%H:%M}",
         }
         avoided = {"activity_id": activity, "wanted": False, "strict": True, "ranges": [slot]}
-        # A time given before would hold it on the slot now avoided.
-        freed = {"activity_id": activity, "clear_time": True}
-        await self._change(("update_event", freed), ("set_condition", avoided))
+        changes = [("set_condition", avoided)]
+        if await self._held(activity):  # else it would stay on the slot now avoided
+            changes.insert(0, ("update_event", {"activity_id": activity, "clear_time": True}))
+        await self._change(*changes)
+
+    async def _held(self, activity: str) -> bool:
+        """Whether a time given holds the activity (freeing it for nothing would detach an
+        occurrence from its goal)."""
+        try:
+            rules = await self.coordinator.client.result("get_rules")
+        except TempoError as err:
+            raise _refused("change_failed", error=str(err)) from err
+        return any(
+            c["source"] == "time" and c["activity_id"] == activity for c in rules["conditions"]
+        )
 
     def _item(self, uid: str) -> tuple[dict[str, Any], CalendarEvent]:
         """The item displayed as ``uid``, not closed, and its event."""
-        near = {str(item.get("id")): item for item in self.coordinator.data.schedule}
-        item = self._displayed.get(uid) or near.get(uid)
-        event = None if item is None or not self._shows(item) else item_to_event(item)
-        if item is None or event is None or not item.get("activity_id"):
+        if uid not in self._displayed:
             raise _refused("event_not_found")
+        item, event = self._displayed[uid]
         state = str(item.get("state") or "")
         if state and state not in PLANNED_STATES:
             raise _refused("event_closed", state=STATE_LABELS.get(state, state))
@@ -324,7 +338,3 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
             raise _refused("change_failed", error=str(err)) from err
         finally:
             await self.coordinator.async_request_refresh()
-
-
-def _scope(recurrence_range: str | None) -> str:
-    return "following" if recurrence_range else "occurrence"

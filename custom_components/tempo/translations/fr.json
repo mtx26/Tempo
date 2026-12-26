@@ -209,6 +209,9 @@
     },
     "change_unknown": {
       "message": "Tempo n'a pas répondu à temps : le changement peut encore s'appliquer. Vérifiez le calendrier avant de réessayer."
+    },
+    "following_not_editable": {
+      "message": "Modifier « celui-ci et les suivants » n'est pas encore possible ici : modifiez celui-ci seul, ou supprimez les suivants puis recréez la série."
     }
   }
 }
