@@ -61,7 +61,7 @@ from tempo.db.store import (
     trip_conditions,
 )
 from tempo.domain.models import Range
-from tempo.domain.ops import close, logged, remaining
+from tempo.domain.ops import close, given_at, logged, remaining
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
@@ -324,7 +324,7 @@ def _daylight(
 class LoadedInput:
     data: PlanningInput
     spread: dict[str, int] = field(default_factory=dict)
-    """Split activities whose deadline is beyond the horizon -> minutes planned in this
+    """Flexible activities whose window ends beyond the horizon -> minutes planned in this
     horizon."""
     warnings: list[Issue] = field(default_factory=list)
     """Load to watch (``pace``): the regular distribution no longer suffices."""
@@ -332,6 +332,9 @@ class LoadedInput:
     """Questions about the sources (e.g. is this an exam?), with when the answer is needed."""
     question_subject: dict[str, dict[str, Any]] = field(default_factory=dict)
     """What each of them is about (``notification.subject``, issue #36)."""
+    beyond: list[dict[str, Any]] = field(default_factory=list)
+    """Sessions of the activities the user gave a time after the horizon, as ``calculate``
+    returns them: at that time, whatever the rest of the plan."""
 
 
 def _spread(
@@ -351,11 +354,24 @@ def _spread(
     starting later with no allowed time left in the
     horizon waits for the next one. Work shorter than one session counts for no share and no
     pace warning (``pace``: the regular distribution no longer suffices)."""
-    spread: dict[str, int] = {}
     warnings: list[Issue] = []
 
     def minutes(request: ActivityRequest) -> int:
         return int(request.duration.total_seconds() // 60)
+
+    def held_whole(request: ActivityRequest) -> bool:
+        """Whether a free period of the horizon is long enough for its one block."""
+        return any(
+            min(utc(w.end), utc(horizon_end)) - max(utc(w.start), utc(now)) >= request.duration
+            for w in request.allowed
+        )
+
+    # One block is planned whole or waits: nothing is read after the horizon (issue #60).
+    spread = {
+        r.activity_id: minutes(r) if held_whole(r) else 0
+        for r in requests
+        if r.sessions is None and r.latest_end and utc(r.latest_end) > utc(horizon_end)
+    }
 
     far = sorted(
         (
@@ -476,6 +492,8 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     requests: list[ActivityRequest] = []
     kept: list[PlannedSession] = []
     kinds: dict[str, str] = {}
+    beyond: list[dict[str, Any]] = []
+    overdue: list[Issue] = []
     rows = session.scalars(
         select(ActivityRow).where(
             ActivityRow.status == "active",
@@ -486,7 +504,13 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                 ActivityRow.ends_after(now),
                 ActivityRow.kind.in_(WORK_CATEGORIES) & ActivityRow.series_id.is_(None),
             ),
-            ActivityRow.earliest_start_at < horizon_end,
+            or_(
+                ActivityRow.earliest_start_at < horizon_end,
+                (ActivityRow.scheduling == "flexible")
+                & ActivityRow.id.in_(
+                    select(ConditionRow.activity_id).where(ConditionRow.source == "time")
+                ),
+            ),
         )
     ).all()
     done = logged(session, [act.id for act in rows])
@@ -543,6 +567,30 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         )
         if minutes <= 0 and (journeys or not held):
             continue  # nothing left to place, and no session kept as it is without journeys
+        given = given_at(session, act.id, tz)
+        if given is not None and (end := utc(given) + timedelta(minutes=minutes)) > utc(
+            horizon_end
+        ):
+            beyond.append(
+                {
+                    "activity": key,
+                    "start": utc(given).isoformat(),
+                    "end": end.isoformat(),
+                    "ref": None,
+                }
+            )
+            if act.latest_end_at is not None and end > utc(act.latest_end_at):
+                overdue.append(
+                    Issue(
+                        "pace",
+                        f"{act.title}@{given.isoformat()}",
+                        f"« {act.title} » : l'heure donnée ({given.astimezone(tz):%d/%m à %H:%M}) "
+                        "dépasse son échéance, à revoir avec l'utilisateur",
+                    )
+                )
+            continue
+        if act.earliest_start_at >= horizon_end:
+            continue
         window = Interval(act.earliest_start_at, act.latest_end_at or horizon_end)
         kinds[key] = act.kind
         requests.append(
@@ -654,7 +702,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         question: {"type": "exam", "activities": list(series[title].values())}
         for question, title in exams.items()
     }
-    return LoadedInput(data, spread, warnings, questions, subjects)
+    return LoadedInput(data, spread, warnings + overdue, questions, subjects, beyond)
 
 
 def _heading(
@@ -1289,7 +1337,8 @@ def calculate(
             }
             for s in result.sessions
             if not s.held
-        ],
+        ]
+        + loaded.beyond,
         "journeys": [_journey_row(trip) for trip in outcome.travel],
         "conflicts": _conflicts(outcome.conflicts, tz),
         "notices": _notices(outcome, loaded.warnings, now),
