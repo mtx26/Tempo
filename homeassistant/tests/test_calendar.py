@@ -18,7 +18,7 @@ from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.tempo.calendar import describe_item, item_to_event
 
-from .conftest import BASE, SCHEDULE, calls, mock_backend, mock_result, op
+from .conftest import BASE, CHANGES, SCHEDULE, calls, mock_backend, mock_result
 
 ENTITY = "calendar.tempo_planning"  # calendar.tempo on an install before 0.22.0
 TRIPS = "calendar.tempo_trips"  # calendar.tempo_trajets in French
@@ -224,8 +224,7 @@ async def _form(
     """The planning calendar, ``items`` displayed, every change accepted."""
     aioclient_mock.clear_requests()
     mock_backend(aioclient_mock, schedule=list(items))
-    for name in ("create_event", "update_event", "cancel_event", "set_condition"):
-        mock_result(aioclient_mock, name, {})
+    aioclient_mock.post(CHANGES, json={"status": "completed"})
     mock_result(aioclient_mock, "get_rules", {"conditions": conditions or []})
     await _get_events(hass, *DAY)
     await _get_events(hass, *DAY, TRAININGS)
@@ -240,13 +239,10 @@ def _entity(hass: HomeAssistant, entity_id: str) -> CalendarEntity:
 
 
 def _sent(aioclient_mock: AiohttpClientMocker) -> list[tuple[str, dict[str, Any]]]:
-    """The changes sent, in order."""
-    return [
-        (call[1].path.rpartition("/")[2], call[2])
-        for call in aioclient_mock.mock_calls
-        if call[1].path.rpartition("/")[2]
-        in ("create_event", "update_event", "cancel_event", "set_condition")
-    ]
+    """The changes sent, in order, always applied at once."""
+    sent = [call[2] for call in aioclient_mock.mock_calls if call[1].path == "/v1/changes"]
+    assert all(body["at_once"] for body in sent)
+    return [(one["name"], one["arguments"]) for body in sent for one in body["changes"]]
 
 
 def _saved(item: dict[str, Any], **changed: Any) -> dict[str, Any]:
@@ -433,6 +429,7 @@ async def test_a_study_session_deleted_is_avoided_there_never_given_up(
             {"activity_id": "task-1", "wanted": False, "strict": True, "ranges": [slot]},
         ),
     ]
+    assert len(calls(aioclient_mock, "post", "/v1/changes")) == 1  # one line of the history
 
 
 async def test_a_study_title_is_its_subject(
@@ -504,7 +501,7 @@ async def test_a_failed_change_is_told(
     """The backend's reason, or an outcome told as unknown: never a silent success."""
     aioclient_mock.clear_requests()
     mock_backend(aioclient_mock)
-    aioclient_mock.post(op("create_event"), **answer)
+    aioclient_mock.post(CHANGES, **answer)
     with pytest.raises(HomeAssistantError) as failed:
         await _entity(hass, ENTITY).async_create_event(
             summary="x",

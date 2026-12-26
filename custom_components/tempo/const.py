@@ -79,5 +79,9 @@ PLAN_STATUSES: Final = [
     "none",
 ]
 
+PAGE_PATH: Final = "tempo"
+PAGE_ELEMENT: Final = "tempo-page"
+PAGE_URL: Final = "/tempo_static/tempo-page.js"
+"""Tempo's page in the sidebar (``page.py``)."""
 PREVIEW_URL: Final = "/tempo_static/tempo-plan-preview.js"
 """Tempo's planning preview, the element Lia's card draws for the block ``tempo-plan-preview``."""

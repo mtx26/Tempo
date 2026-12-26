@@ -4,8 +4,9 @@ Tempo is a self-hosted personal planner managed by natural-language conversation
 home's assistant, or Claude. This integration provides calendars, sensors and the
 remaining-work list, pushes the phone GPS position, the chosen zones and the ticked calendars, and
 surfaces notifications, whose buttons answer Lia; it refreshes at once after a change made through
-Lia (event ``lia_reply``). Its calendars take small changes by hand (``calendar.py``, issue
-#77); it exposes no other business form, button or service. It talks to the private Tempo
+Lia (event ``lia_reply``). Its calendars take small changes by hand (``calendar.py``)
+and its page every change of the plan (``page.py``, issue #77); it exposes no other business form,
+button or service. It talks to the private Tempo
 backend over the internal network with a bearer token.
 """
 
@@ -33,11 +34,13 @@ from .const import (
     LIA_REPLY_EVENT,
     LIA_SERVER_NAME,
     LOGGER,
+    PAGE_URL,
     PREVIEW_URL,
 )
 from .coordinator import TempoConfigEntry, TempoCoordinator, TempoRuntimeData, changes_planning
 from .location import TempoLocationPusher
 from .notify_bridge import TempoNotificationBridge
+from .page import async_add_panel, async_register_commands, async_remove_panel
 from .zones import TempoZonePusher
 
 PLATFORMS: list[Platform] = [
@@ -50,11 +53,15 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Serve the planning preview that Lia's card draws for Tempo's proposals."""
-    preview = Path(__file__).parent / "frontend" / "tempo-plan-preview.js"
+    """Serve the page, and the planning preview that it and Lia's card draw."""
+    folder = Path(__file__).parent / "frontend"
     await hass.http.async_register_static_paths(
-        [StaticPathConfig(PREVIEW_URL, str(preview), cache_headers=False)]
+        [
+            StaticPathConfig(url, str(folder / url.rpartition("/")[2]), cache_headers=False)
+            for url in (PREVIEW_URL, PAGE_URL)
+        ]
     )
+    async_register_commands(hass)
     # The version in the address: a browser keeps the file for hours, an update shows at once.
     version = (await async_get_integration(hass, DOMAIN)).version
     add_extra_js_url(hass, f"{PREVIEW_URL}?v={version}")
@@ -117,6 +124,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: TempoConfigEntry) -> boo
     entry.async_on_unload(bridge.async_stop)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await async_add_panel(hass)
+    entry.async_on_unload(lambda: async_remove_panel(hass))
 
     return True
 

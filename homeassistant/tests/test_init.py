@@ -17,7 +17,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 import custom_components.tempo as tempo
-from custom_components.tempo.const import DOMAIN, PREVIEW_URL
+from custom_components.tempo.const import DOMAIN, PAGE_URL, PREVIEW_URL
 
 from .conftest import BASE, TOKEN, calls, mock_backend, poll, setup_entry
 
@@ -177,8 +177,9 @@ async def test_the_planning_preview_is_served_and_loaded_by_the_frontend(
     assert await async_setup_component(hass, DOMAIN, {})
 
     (paths,) = hass.http.async_register_static_paths.await_args.args  # type: ignore[union-attr]
-    (static,) = paths
-    assert (static.url_path, static.path) == (PREVIEW_URL, str(PREVIEW_FILE))
+    preview, page = paths
+    assert (preview.url_path, preview.path) == (PREVIEW_URL, str(PREVIEW_FILE))
+    assert page.url_path == PAGE_URL and page.path == str(PREVIEW_FILE.with_name("tempo-page.js"))
     # Its address changes with each release: the browser's copy of the old preview is not used.
     version = (await async_get_integration(hass, DOMAIN)).version
     assert version and f"{PREVIEW_URL}?v={version}" in hass.data[DATA_EXTRA_MODULE_URL].urls
