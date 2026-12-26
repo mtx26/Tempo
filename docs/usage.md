@@ -169,9 +169,10 @@ showing a preview, the preview lapses and Claude shows it again before you answe
 ## Undo a change
 
 - « Qu'est-ce qui a changé dans mon planning ? » (*what changed in my plan?*): the changes, newest
-  first, made by Lia, Claude, a service or by hand in Home Assistant's calendar.
+  first, made by Lia, Claude, a service or by hand in Home Assistant.
 - « Annule ma dernière modification » (*undo my last change*), « annule l'ajout du dentiste »
   (*undo the dentist I added*): a preview, then your approval, as for any change.
+- Without an assistant: *History* on [the Tempo page](home-assistant-reference.md#the-tempo-page).
 
 What the change wrote comes back as it was; the plan is then computed again, so a session Tempo
 places may get another time. A request with several changes is undone as a whole. If the same

@@ -7,26 +7,44 @@ conversation shares with them (idempotency, the thread's lock, the reply), serve
   header makes a mutation safe to retry. The services the token authorises write their own
   elements (``source`` + ``external_id``) through the same operations; the OpenAPI schema
   (``GET /v1/openapi.json``, ``api.app``) documents each operation with its input.
+- ``POST /v1/changes`` / ``POST /v1/changes/{proposal_id}``: a change made by hand in Home
+  Assistant (issue #77), applied at once unless its preview must be shown, then that
+  preview confirmed.
 """
 
 import hashlib
 import json
 import logging
+import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.json_schema import models_json_schema
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from tempo.api.location import SessionDep
-from tempo.application.requests import Reply, run_change
-from tempo.assistant.catalog import CATALOG, OpContext, tool_definitions
-from tempo.const import IDEMPOTENCY_RETENTION, SERVICE_SOURCES
+from tempo.application.requests import (
+    Change,
+    Reply,
+    apply_together,
+    run_change,
+    settle,
+    submit,
+)
+from tempo.assistant.catalog import (
+    CATALOG,
+    OpContext,
+    OpError,
+    tool_definitions,
+    validation_detail,
+)
+from tempo.const import IDEMPOTENCY_RETENTION, PAGE, SERVICE_SOURCES
 from tempo.db.models import ProposalRow, column_length
 from tempo.db.store import get_setting, set_setting
+from tempo.planning.history import words
 from tempo.transport.routing import RoutingProvider
 
 logger = logging.getLogger(__name__)
@@ -114,6 +132,64 @@ def call_operation(
     if key is not None:
         remember_response(session, key, fingerprint, outcome)
     return outcome
+
+
+class ChangesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    changes: list[Change] = Field(min_length=1)
+    at_once: bool = Field(
+        default=False, description="Never previewed: the calendar's form, which shows none"
+    )
+
+
+@router.post("/changes")
+def make_changes(body: ChangesIn, request: Request, session: SessionDep) -> dict[str, Any]:
+    ctx = _by_hand(request, session)
+    try:
+        if body.at_once:
+            return _made(ctx, Reply("", status="completed"), apply_together(ctx, body.changes))
+        return _made(ctx, *submit(ctx, body.changes))
+    except (OpError, ValidationError) as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/changes/{proposal_id}")
+def confirm_changes(
+    proposal_id: uuid.UUID, request: Request, session: SessionDep
+) -> dict[str, Any]:
+    ctx = _by_hand(request, session)
+    try:
+        return _made(ctx, *settle(ctx, proposal_id))
+    except (OpError, ValidationError) as exc:
+        raise _refusal(exc) from exc
+
+
+def _by_hand(request: Request, session: Session) -> OpContext:
+    """The page's own thread, one request at a time."""
+    thread_scope(session, PAGE, PAGE)
+    ctx = _context(request, session, "ha")  # made by hand, whichever token Home Assistant has
+    ctx.user_id = PAGE
+    return ctx
+
+
+def _refusal(exc: OpError | ValidationError) -> HTTPException:
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, validation_detail(exc))
+
+
+def _made(ctx: OpContext, reply: Reply, change: uuid.UUID | None) -> dict[str, Any]:
+    """What the page shows: the change made, in the history's words, or the preview to decide."""
+    if reply.proposal_id is not None:
+        return {
+            "status": reply.status,
+            "proposal_id": reply.proposal_id,
+            "text": reply.text,
+            "problems": reply.problems,
+            "days": reply.display[0]["data"]["days"],
+        }
+    if change is None:
+        return {"status": reply.status, "text": reply.text}
+    said = words(ctx.session, change)
+    return {"status": reply.status, "change_id": str(change), "text": said}
 
 
 def idempotency(

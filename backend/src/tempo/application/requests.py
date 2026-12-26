@@ -71,7 +71,7 @@ from tempo.db.store import (
 )
 from tempo.domain.ops import DomainError
 from tempo.planning.engine import under_way
-from tempo.planning.history import recorded
+from tempo.planning.history import elements, recorded
 from tempo.planning.proposals import decide as decide_proposal
 from tempo.planning.service import lock_replan
 from tempo.planning.views import changes_by_day, deadline_words, schedule_items, span_words
@@ -202,6 +202,10 @@ class Reply:
     draft_id: str | None = None
     display: list[dict[str, Any]] = field(default_factory=list)
     """What a client with a screen shows beside the text (Lia's card): the preview of the plan."""
+    asks: bool = False
+    """A preview that a change made by hand must show (``_asks``)."""
+    problems: list[str] = field(default_factory=list)
+    """The new problems of the plan previewed."""
 
 
 class TurnInterruptedError(Exception):
@@ -663,6 +667,48 @@ def confirm(ctx: OpContext, body: DecideIn) -> tuple[Decided, str]:
     return decide_request(ctx, row, body)
 
 
+def submit(ctx: OpContext, changes: list[Change]) -> tuple[Reply, uuid.UUID | None]:
+    """A change made by hand in the page (issue #77): computed once, as a preview, and applied at
+    once with that plan unless it must be shown (``Reply.asks``, user's decision of 26/12). It
+    replaces the page's own waiting preview, never joins it. Returns with the reply the change of
+    the history, once applied."""
+    for waiting in active_requests(ctx):
+        waiting.expires_at = ctx.now
+    reply = prepare(ctx, ProposeIn(changes=changes))
+    if reply.proposal_id is None:
+        failed = [op["error"] for op in reply.operations if not op["ok"]]
+        raise OpError(failed[0] if failed else reply.text)
+    if reply.asks:
+        return reply, None
+    return settle(ctx, uuid.UUID(reply.proposal_id))
+
+
+def settle(ctx: OpContext, proposal_id: uuid.UUID) -> tuple[Reply, uuid.UUID | None]:
+    """The page's preview applied, with the change it makes in the history. One given up lapses,
+    or is replaced (``submit``)."""
+    status: Decided = "obsolete"  # lapsed, or the planning changed since
+    said = ""
+    if any(r.id == proposal_id for r in active_requests(ctx)):
+        status, said = confirm(ctx, DecideIn(proposal_id=proposal_id, approve=True))
+    if status == "obsolete":
+        raise OpError("cet aperçu n'est plus à jour, rien n'est appliqué : refais le changement")
+    if status != "completed":
+        raise OpError(said)
+    return Reply(said, status=status), None if ctx.entry is None else ctx.entry.change_id
+
+
+def apply_together(ctx: OpContext, changes: list[Change]) -> uuid.UUID:
+    """One gesture of the calendar's form, applied without a preview: one line of the history,
+    whatever its operations; one that fails refuses it whole. The worker plans it."""
+    ctx.change_id = uuid.uuid4()
+    for change in changes:
+        step = _step(change.name, change.arguments, [])
+        outcome, _ = run_change(ctx, step["name"], step["arguments"])
+        if not outcome["ok"]:
+            raise OpError(outcome["error"])
+    return ctx.change_id
+
+
 def run_change(
     ctx: OpContext, name: str, arguments: dict[str, Any]
 ) -> tuple[dict[str, Any], list[str]]:
@@ -722,6 +768,7 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
             raise OpError(f"lot interrompu à l'étape {index} : {outcome['error']}")
         effects += said
     execution.replay, execution.now = [], ctx.now
+    ctx.entry = execution.entry
     if not published:
         ctx.changed.extend(execution.changed)
         return _told(effects, {}, False)
@@ -974,6 +1021,12 @@ def _propose(
     last_day = horizon.astimezone(ctx.tz).date()
     window = (ctx.now, end_of_day(last_day, ctx.tz))  # the planner's horizon
     after = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)
+    undone = [
+        parse_id(step["arguments"]["change_id"], "change")
+        for step in turn.steps
+        if step["name"] == "undo_change"
+    ]
+    written = elements(ctx.session, [i for i in (ctx.change_id, *undone) if i is not None])
     _rollback(turn)
     before = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)
     details = {
@@ -994,7 +1047,27 @@ def _propose(
     )
     reply.proposal_id = _save(turn, "plan_changes", details, previous)
     reply.display = [_plan_preview(reply, changes_by_day(before, after, ctx.tz))]
+    reply.problems = result.get("new_problems") or []
+    reply.asks = bool(reply.problems) or _asks(before, after, written)
     return _close(turn, reply)
+
+
+def _asks(before: list[dict[str, Any]], after: list[dict[str, Any]], written: set[str]) -> bool:
+    """Whether a change made by hand is shown before it is applied (user's decision of 26/12):
+    something it does not write moves, appears or disappears, or Tempo chose a time. A journey
+    follows its activity: it does not count."""
+
+    def times(items: list[dict[str, Any]]) -> set[tuple[str, str, str, bool]]:
+        return {
+            (item["activity_id"], item["start"], item["end"], item["fixed"])
+            for item in items
+            if item["type"] != "travel"
+        }
+
+    old, new = times(before), times(after)
+    return any(activity not in written for activity, *_ in old ^ new) or any(
+        not fixed for *_, fixed in new - old
+    )
 
 
 def _plan_preview(reply: Reply, days: list[dict[str, Any]]) -> dict[str, Any]:

@@ -51,7 +51,8 @@ flowchart TB
 The Home Assistant integration (`custom_components/tempo`) is a separate package that reaches
 the backend only through its HTTP client `api.py`: `coordinator.py` reads the plan for the
 `calendar`, `todo` and `sensor` entities, the pushers `zones.py`, `calendars.py` and
-`location.py` send Home Assistant's data, and `notify_bridge.py` delivers Tempo's notifications
+`location.py` send Home Assistant's data, `page.py` (the Tempo page) and `calendar.py` pass on the
+changes made by hand, and `notify_bridge.py` delivers Tempo's notifications
 to the phones ([D24](behaviour.md#d24--sequence-of-the-home-assistant-integration)).
 
 ## D16 — Deployment

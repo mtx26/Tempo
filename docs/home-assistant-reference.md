@@ -62,7 +62,8 @@ The calls between the integration, the backend, the phones and Lia are in the se
 
 All entities belong to one service device, « Tempo ». They are read-only, except the
 calendars « Planning » and « Entraînements » (see
-[Editing the calendars by hand](#editing-the-calendars-by-hand)).
+[Editing the calendars by hand](#editing-the-calendars-by-hand)). The plan is also changed on
+[the Tempo page](#the-tempo-page).
 
 Home Assistant builds an entity ID from the entity's name in the instance's language when it
 creates the entity, then keeps it. The IDs below are those of an English instance; a French
@@ -229,6 +230,32 @@ With Lia, Tempo is one of Lia's servers, named `tempo`.
   leaves and a highlighted one for what arrives or moves. Hours follow Home Assistant's time
   zone and language.
 
+## The Tempo page
+
+The sidebar entry « Tempo » changes the plan by hand, in French or English as your Home Assistant
+profile.
+
+- **Planning.** Seven days, with arrows to the other weeks, and under them the work and trainings
+  without a time. Tap an item to open it. Imported classes, races and what is done or missed are
+  only shown.
+- **Add or change** an appointment or a training (at a given time, or « Tempo chooses »), study or a
+  task (total work and deadline; Tempo places the sessions). Only the fields you change are sent. An
+  event of a series changes for that time only.
+- **A study or task session** offers « Not at that time » (its minutes go elsewhere), « Change the
+  whole work » and « Give up this work ».
+- **Preview.** A change is applied at once, unless another item moves, Tempo chose a time, or the
+  plan gets a new problem: the page then shows the days before and after, to apply or correct.
+  An overlap beyond the days planned (14 by default) is only told when its day comes within them.
+- **History.** Each change, who made it and when, with *Undo*. If a later change touched the same
+  item, undo that one first: the page names it.
+
+The page says beforehand what Tempo would refuse and why. It saves nothing while journeys cannot be
+computed. If the answer is lost, it says so and reads the planning again: check before you retry.
+Recurrence, notes, all-day events and trips are changed in the calendar or in conversation.
+
+Every Home Assistant user allowed to control `calendar.tempo_planning` can use the page; the entry
+shows in everyone's sidebar.
+
 ## Editing the calendars by hand
 
 `calendar.tempo_planning` and `calendar.tempo_training` accept Home Assistant's own form and its
@@ -248,18 +275,19 @@ computed again.
 - Some changes are refused with their reason: a time for one session of work split in several, the
   length of a study or task session, the recurrence of an existing event, all day to a time (or
   back), a study or task session already begun, an event already done, missed or cancelled.
-- Study or tasks with a volume or a deadline, and races, are added in conversation.
+- Study or tasks with a volume or a deadline are added on [the Tempo page](#the-tempo-page) or in
+  conversation, races in conversation.
 - A change waits for the re-plan under way, up to 2 minutes.
 - Every Home Assistant user or automation allowed to control these entities can edit them.
 
 ## No other business controls
 
-The integration provides no other business service, button, form or dashboard that changes the
-plan: every other change goes through the conversation. The buttons of a question are Lia's, and only
+Besides the page and these calendars, the integration provides no business service, button, form or
+dashboard that changes the plan: every other change goes through the conversation. The buttons of a question are Lia's, and only
 answer it (see [Questions through Lia](#questions-through-lia)). The integration's screens hold only technical
 configuration (see [Options](home-assistant.md#options)).
 
 Some displayed texts are in French whatever the instance's language, because they come from the
-backend or from the integration's own wording: calendar and to-do descriptions, notification
-texts and the reminder sent with a change to confirm. Entity names are translated
+backend or from the integration's own wording: calendar and to-do descriptions, the sentences
+of the page's history and refusals, notification texts and the reminder sent with a change to confirm. Entity names are translated
 into English and French.

@@ -9,11 +9,11 @@ vérifié, ou non.
 ## 1. Vision et besoins
 
 Tempo est un gestionnaire personnel global auto-hébergé. **La conversation en langage naturel
-(texte ou voix) est l'interface complète de gestion quotidienne ; le formulaire du calendrier de
-Home Assistant sert aux petits changements faits à la main, sans assistant** (décision de
-l'utilisateur du 26/12, #77, règles au §2). Home Assistant fournit la conversation, le GPS du
-téléphone, les notifications, ces calendriers et l'affichage passif du travail restant. Aucun
-autre formulaire métier, menu, bouton de validation, site ou compte
+(texte ou voix) est l'interface complète de gestion quotidienne ; la page « Tempo » de Home
+Assistant et le formulaire de son calendrier servent aux changements faits à la main, sans
+assistant** (décisions de l'utilisateur du 26/12, #77, règles au §2). Home Assistant fournit la
+conversation, le GPS du téléphone, les notifications, cette page, ces calendriers et l'affichage
+passif du travail restant. Aucun autre formulaire métier, menu, bouton de validation, site ou compte
 supplémentaire (les boutons d'une question de Tempo, envoyée par Lia, ne font que lui répondre, comme un message, §10) ; seule la configuration technique initiale de l'intégration passe par les
 écrans de Home Assistant. L'IA comprend les demandes libres, les références contextuelles et
 les demandes composées, consulte et modifie le domaine via des opérations typées et
@@ -71,7 +71,8 @@ dans le code est un défaut à corriger. Ces défauts sont connus et ouverts (§
 10. Rien n'est supprimé, ignoré ni perdu en silence.
 11. Chaque changement est dit une fois, avec l'urgence qui convient.
 12. Tempo ne demande que ce qu'il ne peut pas savoir.
-13. Tout changement passe par la conversation : un aperçu, puis ton accord.
+13. En conversation, tout changement a un aperçu, puis ton accord. À la main (page « Tempo »,
+    calendrier), ton geste est ton accord ; la page montre un aperçu quand autre chose bouge.
 14. Une source fait autorité sur ses seuls éléments et ne retire rien quand elle est en panne ;
     Tempo n'appelle aucun modèle ; ta position ne vient que de ton téléphone et ne sort pas.
 15. La même règle vaut pour toutes les catégories et tous les chemins, sauf exception écrite ici.
@@ -195,7 +196,8 @@ Restent à faire, par les étapes du §13 :
   `custom_components/tempo/calendar.py`) : « Planning » et « Entraînements » s'ajoutent, se
   modifient et se suppriment par le formulaire natif, traduit en opérations du catalogue
   (`create_event`, `update_event`, `cancel_event`), dont les règles et les refus s'appliquent.
-  Le changement est appliqué tout de suite, sans aperçu, puis le plan est recalculé. Un ajout
+  Un geste est un seul changement (une ligne de l'historique, §9), appliqué tout de suite, sans
+  aperçu, puis le plan est recalculé. Un ajout
   est à heure fixe (événement personnel, ou entraînement) ; seuls les champs changés sont
   envoyés ; une occurrence d'une série se change seule, et se supprime seule ou avec les suivantes. Supprimer une
   séance d'étude ou de tâche veut dire « pas à ce moment-là » : une condition évitée stricte de
@@ -204,7 +206,25 @@ Restent à faire, par les étapes du §13 :
   d'une séance de travail, la règle de répétition, le passage entre journée entière et heure,
   une séance de travail commencée, un élément clos, un lieu inconnu. « Trajets » ne se modifie
   pas. Le droit de modifier est celui de Home Assistant sur ces entités.
-- **Services connectés** : la conversation et ce formulaire sont les seules interfaces de
+- **Page « Tempo » de Home Assistant** (décision de l'utilisateur du 26/12, #77,
+  `custom_components/tempo/page.py`, `frontend/tempo-page.js`) : une page du menu latéral montre
+  la semaine et ce qui n'a pas d'horaire, ajoute et modifie un rendez-vous, une étude, une tâche ou
+  un entraînement, à une heure donnée ou au choix de Tempo, et montre et annule l'historique (§9).
+  Mêmes opérations du catalogue, mêmes règles ; qui peut commander « Planning » peut s'en servir.
+  - Un geste est calculé une fois, avec son plan (`POST /v1/changes`, `requests.submit`). Il est
+    appliqué aussitôt avec ce plan, sauf si (`requests._asks`) : une séance ou une activité que le
+    geste ne nomme pas bouge, apparaît ou disparaît (les trajets ne comptent pas) ; Tempo a choisi
+    une heure ; le plan a un nouveau problème. L'aperçu s'ouvre alors, à appliquer ou à corriger.
+  - La page dit d'avance ce qui serait refusé (titre ou durée manquants, heure passée, échéance trop
+    proche, élément qui ne se modifie pas, changement à annuler avant un autre). Un autre refus
+    s'affiche dans le formulaire, qui reste rempli. Sans calcul d'itinéraire, la page le dit et
+    n'enregistre rien.
+  - Une occurrence d'une série s'y change seule. Une séance de travail y a trois gestes : « Pas à ce
+    moment-là », modifier tout le travail, l'abandonner. Cours importés, compétitions et ce qui est
+    fait ou manqué s'y lisent seulement.
+  - Elle a son propre fil (`const.PAGE`) : elle ne touche jamais un aperçu de Lia ou de Claude ; un
+    nouveau geste remplace son propre aperçu en attente, qui n'est pas listé avec les propositions.
+- **Services connectés** : la conversation, cette page et ce formulaire sont les seules interfaces de
   modification de l'utilisateur ; un service autorisé par le jeton d'API (le coach, par coachbox) écrit
   seulement les éléments de sa source (`source` + identifiant externe), par les mêmes
   opérations du catalogue et les mêmes règles : il ne crée pas de cours, n'impose aucune heure à
@@ -336,7 +356,7 @@ supplémentaire.
 |---|---|
 | `assistant/catalog.py` | Catalogue des opérations, registre unique de leurs propriétés (schéma Pydantic strict, résultat typé, `mutates`, `replan`, libellé `label` des aperçus et comptes rendus, `tool` : outil des assistants, sinon réservée aux clients de l'API, `acknowledge_notification` pour Home Assistant) : **unique surface métier**, lectures comprises, pour l'IA, Home Assistant et tout client (`/v1/operations`) ; un service y écrit les éléments de sa source (`create_event` avec `source` et `external_id`, `delete_event`) et les relit (`list_activities` avec `source`). La décision sur une proposition n'est pas une opération : Lia l'enregistre par `decide_proposal`, outil de contrôle de la conversation (`application/requests.py`), sur la réponse de l'utilisateur à une demande déjà présentée (§4, §9). |
 | `application/` | Ce que Tempo donne à la conversation de Lia ; Tempo n'appelle aucun modèle (issue #32). `requests.py` : tour d'une demande (§4) ; les changements demandés par le modèle s'exécutent réellement dans le point de sauvegarde du tour (chaque appel passe par `run_operation`), l'identifiant des entités qu'une étape suivante peut nommer (`OpContext.new_id`) est enregistré avec son étape ; tout changement est prévisualisé puis annulé et enregistré avec le plan calculé (aucun n'est appliqué directement, §2), et l'accord le rejoue avec les mêmes identifiants puis publie ce plan tel quel (issue #2) ; brouillons, reprise, `decide_proposal`. `conversation.py` : consigne du service (`SERVICE`, règles `RULES`) servie à Lia ; la boucle d'appels d'outils, son budget de temps et le modèle sont ceux de Lia (`lia.loop`). |
-| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/zones` (`api/zones.py`, issue #34 : les zones choisies dans HA, poussées comme la position, jamais une opération ; §7), `/v1/calendars` (`api/calendars.py`, issue #25 : les agendas cochés dans HA, poussés comme les zones, jamais une opération ; §6), `/calendar/<jeton>/<flux>.webcal` (redirection vers le flux en `webcal:`, pour s'abonner d'un geste depuis les options de HA), et trois flux iCalendar **en lecture seule** (`api/calendar_feed.py`, issues #28 et #38) : `/calendar/<jeton>/planning.ics` (« Planning Tempo » : ce que Tempo crée, activités et séances, compétitions comprises, sans les trajets ni les entraînements ; un cours importé n'est jamais republié, filtré par sa provenance `source` `ical`, jamais par son titre ; Tempo s'en sert toujours pour planifier), `/calendar/<jeton>/entrainements.ics` (« Entraînements Tempo » : les entraînements, leurs consignes pour seule description) et `/calendar/<jeton>/trajets.ics` (« Trajets Tempo » : un événement par trajet, du départ à l'arrivée, titré par ses seules lignes, p. ex. « E110 → 18 », décrit par `transport.itinerary.describe_travel` comme dans Home Assistant (étapes, arrêts, quais, « À savoir : »), lié par `RELATED-TO` à l'activité qu'il sert (`schedule_items` `activity_ref`, l'ancre du trajet)) ; chaque élément est dans un seul flux (`feed_of`) ; de J−14 à J+60 ; heures en UTC (justes après minuit et au changement d'heure) ; identifiants stables d'un recalcul à l'autre (activité, séance et trajet gardent leur ligne) ; un jour sans trajet donne un flux valide vide ; pour l'abonnement d'un agenda de téléphone ; l'ancien `/calendar/<jeton>.ics` est retiré ; `/v1/status` donne `calendar_paths` à Home Assistant, qui affiche les URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton ou flux inconnu = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
+| `api/` | FastAPI : `/health` (public), `/v1/status`, `/v1/operations` (liste et exécution), `/v1/openapi.json` (schéma OpenAPI derrière le jeton : le schéma natif de FastAPI, chaque opération du catalogue avec son entrée, `assistant.document_operations`), `/v1/changes` (changements faits à la main, §2 et §4), `/v1/location` (GPS réel poussé par HA : télémétrie, jamais une opération accessible au LLM), `/v1/zones` (`api/zones.py`, issue #34 : les zones choisies dans HA, poussées comme la position, jamais une opération ; §7), `/v1/calendars` (`api/calendars.py`, issue #25 : les agendas cochés dans HA, poussés comme les zones, jamais une opération ; §6), `/calendar/<jeton>/<flux>.webcal` (redirection vers le flux en `webcal:`, pour s'abonner d'un geste depuis les options de HA), et trois flux iCalendar **en lecture seule** (`api/calendar_feed.py`, issues #28 et #38) : `/calendar/<jeton>/planning.ics` (« Planning Tempo » : ce que Tempo crée, activités et séances, compétitions comprises, sans les trajets ni les entraînements ; un cours importé n'est jamais republié, filtré par sa provenance `source` `ical`, jamais par son titre ; Tempo s'en sert toujours pour planifier), `/calendar/<jeton>/entrainements.ics` (« Entraînements Tempo » : les entraînements, leurs consignes pour seule description) et `/calendar/<jeton>/trajets.ics` (« Trajets Tempo » : un événement par trajet, du départ à l'arrivée, titré par ses seules lignes, p. ex. « E110 → 18 », décrit par `transport.itinerary.describe_travel` comme dans Home Assistant (étapes, arrêts, quais, « À savoir : »), lié par `RELATED-TO` à l'activité qu'il sert (`schedule_items` `activity_ref`, l'ancre du trajet)) ; chaque élément est dans un seul flux (`feed_of`) ; de J−14 à J+60 ; heures en UTC (justes après minuit et au changement d'heure) ; identifiants stables d'un recalcul à l'autre (activité, séance et trajet gardent leur ligne) ; un jour sans trajet donne un flux valide vide ; pour l'abonnement d'un agenda de téléphone ; l'ancien `/calendar/<jeton>.ics` est retiré ; `/v1/status` donne `calendar_paths` à Home Assistant, qui affiche les URL d'abonnement dans ses options (jamais comme entité) ; jeton dédié `calendar_token` distinct du jeton d'API, comparé en temps constant (`hmac.compare_digest`), mauvais jeton ou flux inconnu = 404 ; absent si non configuré. Aucune modification possible par ce flux. |
 | `const.py` | **Toutes** les constantes de politique et valeurs par défaut configurables (`SETTING_DEFAULTS`), par domaine : planification et coefficients, étude, transport et présence, synchronisation, worker, assistant. Les constantes purement locales (limites d'un format de fichier, chemins d'API, expressions régulières, consignes) restent dans leur module. |
 | `domain/ops.py` | Règles partagées : journal de travail d'une activité (reste = durée − travail), clôture d'une activité, suppression unique d'une activité (`delete_activity`), séries RRULE (matérialisation sur l'horizon, appelée par le worker ; une série remplacée à partir d'une occurrence garde les bornes de sa règle ; objectif récurrent `per`) et exceptions, conditions d'une source (coach, heure donnée), écriture unique d'un élément d'une source (`upsert_from_source` : créé ou mis à jour sur place, la dernière version reçue gardée, `activity.received` ; protégé, `protected`, une version différente de celle reçue avant devient une proposition ; jour et heure conseillés, `suggested`, et ordre en conditions du coach), partagée par l'API (services) et l'accord d'une proposition ; élément à confirmer signalé par `ask_to_confirm`. |
 | `db/` | Modèles et migrations ; `store.py` : services de persistance partagés par tous les paquets (réglages, demande de recalcul, audit, notifications par une seule fonction, propositions avec leur révision, version active, annuaire des lieux, lieux prévus, présences aux cours, accès temporaires). |
@@ -391,6 +411,11 @@ Contrat (implémenté) :
   ou un recalcul demandé ; un rappel seul, non : décision du 19/12, `requests._replan`), et
   l'accord publie ce plan sans le recalculer (issue #2) ; l'assistant n'appelle `plan_now` que
   sur demande de l'utilisateur (recalcul, simulation, réorganisation).
+- `POST /v1/changes` (Home Assistant seul) reçoit les opérations d'un geste fait à la main
+  (`changes`), les exécute ensemble ou pas du tout, et rend le changement appliqué (`change_id`,
+  `text`) ou l'aperçu à décider (`proposal_id`, `text`, `problems`, `days`) que
+  `POST /v1/changes/{proposal_id}` applique. `at_once` (le calendrier) applique sans aperçu ; le
+  worker recalcule ensuite. Refus : 422 avec sa raison.
 - `POST /v1/operations/{name}` (mutations) et `start_turn` de Lia (clé de Home Assistant)
   acceptent `Idempotency-Key`. La requête et sa réponse sont enregistrées dans la même transaction.
   Les retries simultanés avec la même clé sont sérialisés, la réponse est rejouée pendant
@@ -2624,12 +2649,16 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 **Conversation et catalogue**
 
 - **Calendrier modifiable (issue #77, à vérifier).** Testé par les commandes de l'entité et le
-  contrat de l'API ; pas encore par le vrai formulaire, sur le téléphone. Supprimer une séance de
-  travail fait deux opérations (heure donnée levée, puis créneau évité) : si la seconde échoue, le
-  formulaire dit l'erreur et la première reste. « Celui-ci et les suivants » est refusé pour une
+  contrat de l'API ; pas encore par le vrai formulaire, sur le téléphone. « Celui-ci et les suivants » est refusé pour une
   modification tant que l'opération perd des occurrences (#78). Un événement ajouté sur un jour
-  passé est enregistré comme fait (§5) et ne se supprime plus. Allonger une séance flexible en
+  passé est enregistré comme fait (§5) ; seule l'annulation de cet ajout l'enlève (§9). Allonger une séance flexible en
   cours est accepté sans effet visible sur le plan.
+- **Page « Tempo » (issue #77, à vérifier).** Essayée dans un Home Assistant réel jetable, au format
+  d'un téléphone et d'un ordinateur, trajets simulés ; pas encore sur le vrai téléphone ni avec le
+  plan de production. La page ne propose pas la récurrence, les notes, la journée entière ni les
+  trajets : le calendrier et Lia les font. Si la réponse se perd, la page dit que le résultat est
+  inconnu et relit le planning. Au-delà de l'horizon du plan, un chevauchement n'ouvre pas
+  d'aperçu : il est signalé comme conflit quand sa date entre dans l'horizon.
 - **Aperçu publié tel quel (issue #2, ouverte).** Le `planned_at` d'un plan confirmé est
   l'heure de l'aperçu : la fraîcheur affichée et le recalcul périmé du worker se
   comptent depuis ce calcul (`planning/service.py:1172`, `:1263`). Défaut conservé :

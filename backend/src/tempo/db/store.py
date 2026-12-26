@@ -27,6 +27,7 @@ from tempo.const import (
     CONVERSATION_DRAFT_KIND,
     INFORMATION_KINDS,
     MAX_SCHEDULE_SPAN,
+    PAGE,
     REALTIME_CAUSES,
     SETTING_DEFAULTS,
     SWITCHES_SETTING,
@@ -603,7 +604,10 @@ def proposal_revision(session: Session, kind: str, details: dict[str, Any]) -> s
 
 
 def pending_proposals(now: datetime) -> ColumnElement[bool]:
+    """What waits for the user's decision; the page's preview, open on their screen, is not told
+    elsewhere."""
     return and_(
+        ProposalRow.user_id.is_distinct_from(PAGE),
         ProposalRow.status == "pending",
         ProposalRow.kind != CONVERSATION_DRAFT_KIND,
         or_(ProposalRow.expires_at.is_(None), ProposalRow.expires_at > now),

@@ -13,7 +13,7 @@ The use cases of Tempo alone. The use cases of the whole home (Lia, Home Assista
 moodlebox…) are in [infrastructure: use cases](https://github.com/mtx26/infrastructure/blob/main/docs/use-cases.md)
 (private repository).
 Arrows go from the actor that starts a use case to it, and from a use case to the system it uses. The user never calls Tempo directly: Lia and Claude talk for them through `/mcp`, Home Assistant
-shows the plan and pushes the phone's data, the worker acts on its own clock.
+shows the plan, passes on the changes made by hand (its Tempo page and calendars) and pushes the phone's data, the worker acts on its own clock.
 
 ```mermaid
 flowchart LR
@@ -26,6 +26,7 @@ flowchart LR
     uc5(["Review a question of Tempo"])
     uc1(["Prepare a change<br/>(preview)"])
     uc2(["Decide a waiting request"])
+    uc8(["Change by hand<br/>(preview if something else moves)"])
     uc3(["Read the plan and its explanations"])
     uc4(["Search a journey"])
     uc7(["Push position, zones and calendars"])
@@ -36,7 +37,7 @@ flowchart LR
   motis(["MOTIS"])
   lia --> uc5 & uc1 & uc2 & uc3 & uc4
   claude --> uc1 & uc2 & uc3 & uc4
-  ha --> uc3 & uc7
+  ha --> uc3 & uc7 & uc8
   coachbox --> uc6
   clock --> uc9 & uc10
   uc9 -. "«extend» [the change touches the plan]" .-> uc1
@@ -123,7 +124,7 @@ makes it lapse (`api/mcp.py`).
 ### D24 — Sequence of the Home Assistant integration
 
 How the integration (`custom_components/tempo`) keeps Home Assistant in step with the backend.
-The integration has no conversation agent and never changes the plan.
+The integration has no conversation agent and changes the plan only for the user, by hand.
 
 ```mermaid
 sequenceDiagram
@@ -162,6 +163,14 @@ sequenceDiagram
     opt questions or problems not yet handed to Lia
       Int-)Lia: event lia_inbox
     end
+  end
+  opt the user makes a change on the Tempo page or in a calendar
+    Int->>API: POST /v1/changes (operations of the gesture, at_once for a calendar)
+    API-->>Int: the change made, or a preview to decide (page only)
+    opt the user applies the preview
+      Int->>API: POST /v1/changes/{proposal_id}
+    end
+    Int->>API: refresh at once
   end
   Lia-)Int: event lia_reply (Tempo changed the plan or prepared a preview)
   Int->>API: refresh at once

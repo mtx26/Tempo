@@ -1,6 +1,6 @@
 ---
 name: tempo-integrations
-description: Build secure HA HACS integration, calendar/todo/sensors/conversation/actions, ICS idempotency and connected services writing their own elements through the API. Never create separate UI.
+description: Build secure HA HACS integration, calendar/todo/sensors/conversation/actions, ICS idempotency and connected services writing their own elements through the API. No UI outside Home Assistant.
 ---
 
 # tempo-integrations
@@ -11,8 +11,9 @@ prise en charge. Réutilise les intégrations et mécanismes existants pour Assi
 les calendriers, les notifications, les tâches et les capteurs lorsqu'ils couvrent
 le besoin et les exigences de sécurité.
 
-Garde les mutations métier dans la conversation Assist, le formulaire natif des calendriers
-« Planning » et « Entraînements » (ARCHITECTURE.md §2, #77) et l'API interne. Préserve
+Garde les mutations métier dans la conversation Assist, la page « Tempo » de Home Assistant et le
+formulaire natif des calendriers « Planning » et « Entraînements » (ARCHITECTURE.md §2, #77), et
+l'API interne. Préserve
 l'affichage passif et la configuration technique dans Home Assistant. Évite les
 services intermédiaires sans responsabilité nécessaire. Supprime les
 synchronisations redondantes une fois un chemin de référence vérifié.

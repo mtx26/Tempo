@@ -25,6 +25,7 @@ from .api import TempoApiError, TempoError, TempoTimeoutError
 from .const import DOMAIN, LOGGER, WORK_KINDS
 from .coordinator import TempoConfigEntry, TempoCoordinator
 from .entity import TempoEntity, parse_dt
+from .gestures import Change, avoid_session, change
 
 PARALLEL_UPDATES = 0
 
@@ -259,7 +260,7 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
             arguments["place_id"] = kwargs["location"]
         if kwargs.get("rrule"):
             arguments["rrule"] = kwargs["rrule"]
-        await self._change(("create_event", arguments))
+        await self._change(change("create_event", arguments))
 
     async def async_update_event(
         self,
@@ -275,7 +276,7 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
         changes = form_changes(item, shown, event)
         if changes:
             target = {"activity_id": item["activity_id"], "scope": "occurrence"}
-            await self._change(("update_event", {**target, **changes}))
+            await self._change(change("update_event", {**target, **changes}))
 
     async def async_delete_event(
         self,
@@ -283,37 +284,21 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        """Cancel an event. A session of study or of a task is avoided at that time instead, and
-        placed elsewhere: its work is not given up (user's decision of 26/12)."""
+        """Cancel an event; « not at that time » for a session of study or of a task."""
         item, shown = self._item(uid)
         activity = item["activity_id"]
         if item.get("type") not in WORK_KINDS:
             scope = "following" if recurrence_range else "occurrence"
-            await self._change(("cancel_event", {"activity_id": activity, "scope": scope}))
+            await self._change(change("cancel_event", {"activity_id": activity, "scope": scope}))
             return
         start, end = shown.start_datetime_local, shown.end_datetime_local
         if start <= dt_util.utcnow():
             raise _refused("session_begun")
-        slot = {
-            "from": f"{start:%Y-%m-%dT%H:%M}",
-            "to": f"{end:%Y-%m-%dT%H:%M}",
-        }
-        avoided = {"activity_id": activity, "wanted": False, "strict": True, "ranges": [slot]}
-        changes = [("set_condition", avoided)]
-        if await self._held(activity):  # else it would stay on the slot now avoided
-            changes.insert(0, ("update_event", {"activity_id": activity, "clear_time": True}))
-        await self._change(*changes)
-
-    async def _held(self, activity: str) -> bool:
-        """Whether a time given holds the activity (freeing it for nothing would detach an
-        occurrence from its goal)."""
         try:
-            rules = await self.coordinator.client.result("get_rules")
+            changes = await avoid_session(self.coordinator.client, activity, start, end)
         except TempoError as err:
             raise _refused("change_failed", error=str(err)) from err
-        return any(
-            c["source"] == "time" and c["activity_id"] == activity for c in rules["conditions"]
-        )
+        await self._change(*changes)
 
     def _item(self, uid: str) -> tuple[dict[str, Any], CalendarEvent]:
         """The item displayed as ``uid``, not closed, and its event."""
@@ -325,11 +310,10 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
             raise _refused("event_closed", state=STATE_LABELS.get(state, state))
         return item, event
 
-    async def _change(self, *operations: tuple[str, dict[str, Any]]) -> None:
-        """Run the operations, then refresh what Tempo displays."""
+    async def _change(self, *changes: Change) -> None:
+        """Apply the changes of a gesture, then refresh what Tempo displays."""
         try:
-            for name, arguments in operations:
-                await self.coordinator.client.change(name, arguments)
+            await self.coordinator.client.submit(list(changes), at_once=True)
         except TempoApiError as err:  # the backend's reason, in plain words
             raise _refused("change_refused", error=err.detail) from err
         except TempoTimeoutError as err:

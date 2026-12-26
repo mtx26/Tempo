@@ -215,7 +215,14 @@ PLACES: list[dict[str, Any]] = [
 ]
 
 
-DIAGNOSTICS: dict[str, Any] = {"problems": ["Horaires temps réel TEC indisponibles"]}
+DIAGNOSTICS: dict[str, Any] = {
+    "motis": {"operational": True},
+    "problems": ["Horaires temps réel TEC indisponibles"],
+}
+
+
+CHANGES = f"{BASE}/v1/changes"
+"""URL of the changes made by hand."""
 
 
 def op(name: str) -> str:
@@ -299,7 +306,7 @@ async def core_components(hass: HomeAssistant) -> None:
     build): the preview's registration is recorded on ``hass.http`` and the frontend's module list.
     """
     assert await async_setup_component(hass, "homeassistant", {})
-    hass.config.components.update({"frontend", "http"})
+    hass.config.components.update({"frontend", "http", "panel_custom"})
     hass.http = Mock(async_register_static_paths=AsyncMock())
     hass.data[DATA_EXTRA_MODULE_URL] = UrlManager(lambda *_: None, [])
 

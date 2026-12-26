@@ -211,19 +211,28 @@ class TempoApiClient:
         outcome = await self.operation(name, arguments or {})
         return cast(dict[str, Any], outcome["result"])
 
-    async def change(self, name: str, arguments: dict[str, Any]) -> None:
-        """Run an operation that changes the plan."""
-        await self._request(
-            "POST",
-            f"/v1/operations/{_seg(name)}",
-            json=arguments,
-            seconds=CHANGE_TIMEOUT_SECONDS,
-        )
+    async def submit(
+        self, changes: list[dict[str, Any]], *, at_once: bool = False
+    ) -> dict[str, Any]:
+        """POST /v1/changes: the changes of one gesture (``name``, ``arguments``), applied at once
+        (``completed``) or previewed when something else moves (``pending_confirmation``);
+        ``at_once``: never previewed."""
+        return await self._change("/v1/changes", {"changes": changes, "at_once": at_once})
+
+    async def confirm(self, proposal_id: str) -> dict[str, Any]:
+        """POST /v1/changes/{proposal_id}: the preview applied (one given up lapses)."""
+        return await self._change(f"/v1/changes/{_seg(proposal_id)}")
 
     # --- helpers ----------------------------------------------------------------------------
 
     async def _get(self, path: str, params: dict[str, str] | None = None) -> Any:
         return await self._request("GET", path, params=params)
+
+    async def _change(self, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            await self._request("POST", path, json=payload, seconds=CHANGE_TIMEOUT_SECONDS),
+        )
 
     async def _send(self, method: str, path: str, payload: Any = None) -> Any:
         return await self._request(method, path, json=payload)

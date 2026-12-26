@@ -213,18 +213,24 @@ def test_every_client_call_matches_the_backend(server: str, engine: Engine) -> N
             first = (now + timedelta(days=40)).date()
             days = {"all_day": True, "all_day_last_day": (first + timedelta(days=1)).isoformat()}
             added = {"title": "Congé", "kind": "personal", "scheduling": "fixed", "notes": ""}
-            await client.change("create_event", {**added, "start": first.isoformat(), **days})
+
+            async def by_hand(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+                changes = [{"name": name, "arguments": arguments}]
+                return dict(await client.submit(changes, at_once=True))
+
+            await by_hand("create_event", {**added, "start": first.isoformat(), **days})
             (leave,) = await client.schedule(now + timedelta(days=38), now + timedelta(days=44))
             assert leave["all_day"] and leave["state"] == "active"
             target = {"activity_id": leave["activity_id"], "scope": "occurrence"}
             moved = (first + timedelta(days=1)).isoformat()
-            await client.change(
+            made = await by_hand(
                 "update_event", {**target, "start": moved, "duration_minutes": 1440}
             )
+            assert made["status"] == "completed" and "Congé" in made["text"]
             with pytest.raises(api_module.TempoApiError) as refused:
-                await client.change("update_event", {**target, "place_id": "Inconnu"})
+                await by_hand("update_event", {**target, "place_id": "Inconnu"})
             assert refused.value.detail.startswith("lieu inconnu")
-            await client.change("cancel_event", target)
+            await by_hand("cancel_event", target)
             tasks = await client.tasks()  # the open study and tasks
             assert [t["id"] for t in tasks] == [task["id"]]
             assert tasks[0]["remaining_minutes"] == 90 and tasks[0]["window_end"] is not None

@@ -140,12 +140,12 @@ def blocking(session: Session, changes: Collection[uuid.UUID]) -> dict[uuid.UUID
     for row in rows:
         written.setdefault(row.change_id, []).append(row)
     order = list(written)  # oldest first
-    elements = {change: _elements(session, own) for change, own in written.items()}
+    touched = {change: _elements(session, own) for change, own in written.items()}
     periods = {change: _periods(own) for change, own in written.items()}
     found: dict[uuid.UUID, uuid.UUID] = {}
     for change in changes:
         for later in reversed(order[order.index(change) + 1 :] if change in written else []):
-            if elements[change] & elements[later] or any(
+            if touched[change] & touched[later] or any(
                 start < other_end and other_start < end
                 for start, end in periods[change]
                 for other_start, other_end in periods[later]
@@ -153,6 +153,12 @@ def blocking(session: Session, changes: Collection[uuid.UUID]) -> dict[uuid.UUID
                 found[change] = later
                 break
     return found
+
+
+def elements(session: Session, changes: Collection[uuid.UUID]) -> set[str]:
+    """What these changes wrote (``_elements``), those being prepared included."""
+    rows = session.scalars(select(ChangeRow).where(ChangeRow.change_id.in_(changes)))
+    return _elements(session, rows)
 
 
 def _states(row: ChangeRow) -> Iterable[dict[str, Any]]:
