@@ -332,8 +332,9 @@ class LoadedInput:
     """Questions about the sources (e.g. is this an exam?), with when the answer is needed."""
     question_subject: dict[str, dict[str, Any]] = field(default_factory=dict)
     """What each of them is about (``notification.subject``, issue #36)."""
-    beyond: list[str] = field(default_factory=list)
-    """Activities the user gave a time after the horizon: their session stays there."""
+    beyond: list[dict[str, Any]] = field(default_factory=list)
+    """Sessions of the activities the user gave a time after the horizon, as ``calculate``
+    returns them: at that time, whatever the rest of the plan."""
 
 
 def _spread(
@@ -491,7 +492,8 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
     requests: list[ActivityRequest] = []
     kept: list[PlannedSession] = []
     kinds: dict[str, str] = {}
-    beyond: list[str] = []
+    beyond: list[dict[str, Any]] = []
+    overdue: list[Issue] = []
     rows = session.scalars(
         select(ActivityRow).where(
             ActivityRow.status == "active",
@@ -502,7 +504,13 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                 ActivityRow.ends_after(now),
                 ActivityRow.kind.in_(WORK_CATEGORIES) & ActivityRow.series_id.is_(None),
             ),
-            ActivityRow.earliest_start_at < horizon_end,
+            or_(
+                ActivityRow.earliest_start_at < horizon_end,
+                (ActivityRow.scheduling == "flexible")
+                & ActivityRow.id.in_(
+                    select(ConditionRow.activity_id).where(ConditionRow.source == "time")
+                ),
+            ),
         )
     ).all()
     done = logged(session, [act.id for act in rows])
@@ -560,8 +568,28 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         if minutes <= 0 and (journeys or not held):
             continue  # nothing left to place, and no session kept as it is without journeys
         given = given_at(session, act.id, tz)
-        if given is not None and utc(given) + timedelta(minutes=minutes) > utc(horizon_end):
-            beyond.append(key)
+        if given is not None and (end := utc(given) + timedelta(minutes=minutes)) > utc(
+            horizon_end
+        ):
+            beyond.append(
+                {
+                    "activity": key,
+                    "start": utc(given).isoformat(),
+                    "end": end.isoformat(),
+                    "ref": None,
+                }
+            )
+            if act.latest_end_at is not None and end > utc(act.latest_end_at):
+                overdue.append(
+                    Issue(
+                        "pace",
+                        f"{act.title}@{given.isoformat()}",
+                        f"« {act.title} » : l'heure donnée ({given.astimezone(tz):%d/%m à %H:%M}) "
+                        "dépasse son échéance, à revoir avec l'utilisateur",
+                    )
+                )
+            continue
+        if act.earliest_start_at >= horizon_end:
             continue
         window = Interval(act.earliest_start_at, act.latest_end_at or horizon_end)
         kinds[key] = act.kind
@@ -674,7 +702,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         question: {"type": "exam", "activities": list(series[title].values())}
         for question, title in exams.items()
     }
-    return LoadedInput(data, spread, warnings, questions, subjects, beyond)
+    return LoadedInput(data, spread, warnings + overdue, questions, subjects, beyond)
 
 
 def _heading(
@@ -1082,8 +1110,7 @@ def _publish_sessions(
                 PlanItemRow.state == "planned",
             )
         )
-        if str(row.activity_id) not in computed.get("beyond", ())
-        and not row.start_at <= now < row.end_at
+        if not row.start_at <= now < row.end_at
         and (row.start_at > now or str(row.activity_id) in placed)
     ]
     fresh = [
@@ -1298,7 +1325,6 @@ def calculate(
     return {
         "summary": summary,
         "solver_status": (result.solver_status if result else "")[:20],
-        "beyond": loaded.beyond,
         "placed": sorted(r.activity_id for r in loaded.data.activities),
         "sessions": []
         if result is None
@@ -1311,7 +1337,8 @@ def calculate(
             }
             for s in result.sessions
             if not s.held
-        ],
+        ]
+        + loaded.beyond,
         "journeys": [_journey_row(trip) for trip in outcome.travel],
         "conflicts": _conflicts(outcome.conflicts, tz),
         "notices": _notices(outcome, loaded.warnings, now),

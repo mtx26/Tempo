@@ -1867,7 +1867,8 @@ fractionnables).
 **Horizon** : plan détaillé glissant de 14 jours par défaut (réglage `horizon_days`). Un bloc
 unique y tient en entier ou attend, sans échéance annoncée manquée quand sa fenêtre va plus loin :
 rien n'est lu après l'horizon. Seule exception, une heure donnée par l'utilisateur après l'horizon
-garde sa séance telle quelle (issue #60). Une
+a sa séance à cette heure, pour le travail restant, sans contrôle des engagements ni des trajets
+avant que l'horizon ne l'atteigne ; plus tard que l'échéance, c'est signalé (issue #60). Une
 activité découpée dont l'échéance est plus lointaine planifie maintenant la plus grande de deux
 parts : sa part proportionnelle à son temps autorisé de l'horizon, et ce que la capacité connue après l'horizon ne pourra pas absorber, jamais moins
 d'une séance qui n'est pas brève (la moitié de la séance préférée, ou la séance minimale

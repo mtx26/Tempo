@@ -18,7 +18,11 @@ pytestmark = pytest.mark.integration
 
 def plan(session: Session, now: datetime = NOW) -> tuple[dict[str, Any], list[datetime]]:
     summary = replan(session, FakeRouting(), now, TZ, reason="test").summary
-    query = select(PlanItemRow).join(ActivityRow).where(ActivityRow.title == "Lecture")
+    query = (
+        select(PlanItemRow)
+        .join(ActivityRow)
+        .where(ActivityRow.title == "Lecture", PlanItemRow.state == "planned")
+    )
     return summary, [r.start_at.astimezone(TZ) for r in session.scalars(query)]
 
 
@@ -65,3 +69,59 @@ def test_a_time_given_after_the_horizon_is_kept(session: Session, day: int) -> N
         assert starts == [at(day, 18)] and work not in summary["unplanned_minutes"]
     _, starts = plan(session, at(day, 6))
     assert starts == [at(day, 18)]
+
+
+FAR = {"window_start": "2026-12-20T08:00", "window_end": "2026-12-20T22:00"}
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"kind": "study"},
+        {"kind": "training", "splittable": None, "scheduling": "flexible", "indoor": True},
+    ],
+)
+def test_a_window_opening_after_the_horizon_keeps_the_time_given(
+    session: Session, asked: dict[str, Any]
+) -> None:
+    seed(session)
+    block(session, start="2026-12-20T17:00", **asked, **FAR)
+    for now in (NOW, NOW, at(20, 6)):
+        assert plan(session, now)[1] == [at(20, 17)]
+
+
+def test_a_goal_keeps_the_times_given_after_the_horizon(session: Session) -> None:
+    seed(session)
+    block(session, per="week", start="2026-12-09T17:00")
+    query = select(PlanItemRow.start_at).join(ActivityRow).where(ActivityRow.title == "Lecture")
+    before = set(session.scalars(query))
+    assert len(before) > 2
+    assert before <= set(plan(session)[1])
+
+
+def test_the_session_after_the_horizon_follows_its_activity(session: Session) -> None:
+    """Wherever its row is, or without one: at the time given, for the work left."""
+    seed(session)
+    work = block(session, start="2026-12-20T17:00")
+    ok(session, "cancel_event", activity_id=work)
+    assert plan(session)[1] == []
+    ok(session, "update_event", activity_id=work, restore=True)
+    assert plan(session)[1] == [at(20, 17)]
+    row = session.scalars(
+        select(PlanItemRow)
+        .join(ActivityRow)
+        .where(ActivityRow.title == "Lecture", PlanItemRow.state == "planned")
+    ).one()
+    row.start_at, row.end_at = at(12, 9), at(12, 10)  # as undoing a freed time leaves it
+    ok(session, "log_work", activity_id=work, minutes=20)
+    assert plan(session)[1] == [at(20, 17)]
+    assert row.end_at == at(20, 17, 40)
+
+
+def test_a_time_given_after_the_deadline_is_told(session: Session) -> None:
+    seed(session)
+    work = block(session, start="2026-12-23T10:00")
+    ok(session, "update_event", activity_id=work, deadline="2026-12-22")
+    summary, starts = plan(session)
+    assert starts == [at(23, 10)]
+    assert any("Lecture" in text and "échéance" in text for text in summary["warnings"])
