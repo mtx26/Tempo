@@ -50,8 +50,10 @@ design once A is in service.
 - Refused, with a message: changing the recurrence rule, switching between all-day and timed,
   changing or deleting a session already done, partly done or missed.
 - An all-day event is given to Home Assistant as dates, so that its form shows « all day ».
-- The generated lines of a description (« Type : … ») stay for the tablet; only what follows
-  « Notes : » is saved as notes.
+- The generated lines of a description (« Type : … ») stay for the tablet; whatever else the user
+  writes there is saved as notes.
+- Deleting a study or task session already begun is refused: the plan keeps a session under way,
+  so nothing would change.
 
 ## Constraints
 
