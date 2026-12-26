@@ -120,7 +120,7 @@ from tempo.domain.ops import (
     update_series,
     upsert_from_source,
 )
-from tempo.planning.history import Line, lines, recording, undo, words
+from tempo.planning.history import Line, elements, lines, recording, undo, words
 from tempo.planning.proposals import proposal_out
 from tempo.planning.service import (
     PlanningNotConfiguredError,
@@ -195,6 +195,8 @@ class OpContext:
     change_id: uuid.UUID | None = None
     """The change its operations belong to, undone together (``planning.history``); None: each
     is a change of its own."""
+    undone: list[uuid.UUID] = field(default_factory=list)
+    """The changes its operations undid."""
     entry: AuditEntry | None = None
     """The history's entry of the last change run."""
 
@@ -203,6 +205,11 @@ class OpContext:
         value = self.replay.pop(0) if self.replay else uuid.uuid4()
         self.created.append(value)
         return value
+
+    def written(self) -> set[str]:
+        """The elements its change wrote, those it put back included."""
+        own = [] if self.change_id is None else [self.change_id]
+        return elements(self.session, own + self.undone)
 
 
 class OpError(Exception):
@@ -954,6 +961,7 @@ class UndoIn(Strict):
 def undo_change(ctx: OpContext, body: UndoIn) -> dict[str, Any]:
     change = parse_id(body.change_id, "change")
     entries = undo(ctx.session, change, actor=ctx.actor, now=ctx.now)
+    ctx.undone.append(change)
     said: dict[bool, list[str]] = {True: [], False: []}
     for entry in entries:
         operation = CATALOG.get(entry.action.removeprefix("op:"))
@@ -3496,7 +3504,13 @@ def plan_now(ctx: OpContext, body: PlanIn) -> dict[str, Any]:
             solver_seconds=CONVERSATION_SOLVER_SECONDS,
         )
         version = publish(
-            ctx.session, computed, ctx.now, ctx.tz, reason="assistant", requested=requested
+            ctx.session,
+            computed,
+            ctx.now,
+            ctx.tz,
+            reason="assistant",
+            requested=requested,
+            written=ctx.written(),
         )
         result = _plan_told(ctx, version, published=not body.dry_run)
     except PlanningNotConfiguredError as exc:
@@ -3526,7 +3540,13 @@ def publish_plan(ctx: OpContext, computed: dict[str, Any]) -> dict[str, Any]:
     mark_missed_blocks(ctx.session, ctx.now)
     close_periods(ctx.session, ctx.now)
     version = publish(
-        ctx.session, computed, ctx.now, ctx.tz, reason="assistant", requested=requested
+        ctx.session,
+        computed,
+        ctx.now,
+        ctx.tz,
+        reason="assistant",
+        requested=requested,
+        written=ctx.written(),
     )
     return _plan_told(ctx, version, published=True)
 

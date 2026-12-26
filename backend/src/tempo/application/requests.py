@@ -71,7 +71,7 @@ from tempo.db.store import (
 )
 from tempo.domain.ops import DomainError
 from tempo.planning.engine import under_way
-from tempo.planning.history import elements, recorded
+from tempo.planning.history import recorded
 from tempo.planning.proposals import decide as decide_proposal
 from tempo.planning.service import lock_replan
 from tempo.planning.views import changes_by_day, deadline_words, schedule_items, span_words
@@ -749,7 +749,7 @@ def replay(ctx: OpContext, details: dict[str, Any]) -> str:
     (``store.request_replan``), not the one its plan answered, and the worker follows it as
     usual."""
     kept = details["kept_activities"]
-    execution = replace(ctx, changed=[], change_id=uuid.uuid4())
+    execution = replace(ctx, changed=[], undone=[], change_id=uuid.uuid4())
     plan = _replan(_asked(details), details["plan_changes"])
     published = plan is not None  # else the plan stays as it is
     # Read before the steps ask for a re-plan of their own.
@@ -1019,12 +1019,7 @@ def _propose(
     last_day = horizon.astimezone(ctx.tz).date()
     window = (ctx.now, end_of_day(last_day, ctx.tz))  # the planner's horizon
     after = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)
-    undone = [
-        parse_id(step["arguments"]["change_id"], "change")
-        for step in turn.steps
-        if step["name"] == "undo_change"
-    ]
-    written = elements(ctx.session, [i for i in (ctx.change_id, *undone) if i is not None])
+    written = ctx.written()
     _rollback(turn)
     before = schedule_items(ctx.session, *window, tz=ctx.tz, as_of=ctx.now)
     details = {
