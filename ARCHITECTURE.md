@@ -2599,7 +2599,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
   travail fait deux opérations (heure donnée levée, puis créneau évité) : si la seconde échoue, le
   formulaire dit l'erreur et la première reste. « Celui-ci et les suivants » est refusé pour une
   modification tant que l'opération perd des occurrences (#78). Un événement ajouté sur un jour
-  passé est enregistré comme fait (§4) et ne se supprime plus. Allonger une séance flexible en
+  passé est enregistré comme fait (§5) et ne se supprime plus. Allonger une séance flexible en
   cours est accepté sans effet visible sur le plan.
 - **Aperçu publié tel quel (issue #2, ouverte).** Le `planned_at` d'un plan confirmé est
   l'heure de l'aperçu : la fraîcheur affichée et le recalcul périmé du worker se
