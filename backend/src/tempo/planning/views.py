@@ -193,8 +193,10 @@ def schedule_items(
                 "block_id": None if row is None else str(row.id),
                 "title": f"Étude : {act.title}" if act.kind == "study" else act.title,
                 "notes": act.notes,
-                "start": begins.isoformat(),
-                "end": ends.isoformat(),
+                # Read from the database or just placed, the same instant is written alike: a
+                # preview compares them.
+                "start": begins.astimezone(tz).isoformat(),
+                "end": ends.astimezone(tz).isoformat(),
                 "location": None if where is None else where.name,
                 "place_id": None if where is None else where.id,
                 "state": act.status if row is None else row.state,

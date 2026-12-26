@@ -28,7 +28,6 @@ from tempo.config import Settings
 from tempo.const import PAGE
 from tempo.db.models import ActivityRow, PlanItemRow
 from tempo.planning.service import replan
-from tempo.transport.routing import RoutingUnavailableError
 from tests.integration.conftest import reset
 from tests.integration.test_history import do, history, state
 from tests.integration.test_planning_service import NOW, TZ, seed
@@ -115,6 +114,7 @@ def test_it_asks_for_a_new_problem(planned: Session) -> None:
 
 
 def test_a_title_changed_does_not_ask(planned: Session) -> None:
+    planned.expire_all()  # read again from the database, whose times are in its own zone
     training = planned.scalars(select(ActivityRow).where(ActivityRow.kind == "training")).one()
     reply, change = make(planned, "update_event", activity_id=str(training.id), title="Côtes")
     assert (reply.status, reply.asks) == ("completed", False) and change
@@ -158,14 +158,10 @@ def test_a_refusal_changes_nothing(planned: Session) -> None:
 
 
 def test_no_plan_no_change(planned: Session) -> None:
-    class Down(FakeRouting):
-        def route(self, *args: Any, **kwargs: Any) -> Any:
-            raise RoutingUnavailableError("down")
-
     before = state(planned)
     away = FREE | {"place_id": "club", "travel_to": True, "travel_back": True}
-    with pytest.raises(OpError, match="routage indisponible"):
-        submit(page(planned, Down()), [Change(name="create_event", arguments=away)])
+    with pytest.raises(OpError, match="Routage indisponible"):
+        submit(page(planned, FakeRouting(fail=True)), [Change(name="create_event", arguments=away)])
     assert state(planned) == before
 
 
@@ -183,7 +179,9 @@ def test_two_operations_are_one_line(planned: Session) -> None:
     change = apply_together(page(planned), gesture)
     [line] = history(planned)
     assert line["id"] == str(change)
-    make(planned, "undo_change", change_id=str(change))
+    apply_together(
+        page(planned), [Change(name="undo_change", arguments={"change_id": str(change)})]
+    )
     assert state(planned)["slot"] == before["slot"]
 
 
