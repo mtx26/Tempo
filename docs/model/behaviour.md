@@ -165,7 +165,7 @@ sequenceDiagram
     end
   end
   opt the user makes a change on the Tempo page or in a calendar
-    Int->>API: POST /v1/changes (operations of the gesture; at_once for a calendar)
+    Int->>API: POST /v1/changes (operations of the gesture, at_once for a calendar)
     API-->>Int: the change made, or a preview to decide (page only)
     opt the user applies the preview
       Int->>API: POST /v1/changes/{proposal_id}
