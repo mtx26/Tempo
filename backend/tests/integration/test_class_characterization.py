@@ -318,6 +318,32 @@ def test_only_a_change_the_calculation_reads_asks_for_a_new_plan(
         asked = revision
 
 
+def test_an_all_day_event_takes_no_time_from_the_study_spread(
+    sessions: sessionmaker[Session],
+) -> None:
+    """Issue #60: an informative all-day event is only shown, in the horizon or after it: the
+    share of long work planned now stays the same."""
+    configure(sessions)
+    with sessions() as s:
+        due = (NOW + timedelta(days=30)).date().isoformat()
+        op(s, "create_event", kind="study", title="Mémoire", duration_minutes=9000, deadline=due)
+        s.commit()
+    shares = []
+    for days in (
+        None,
+        (date(2026, 12, 9), date(2026, 12, 13)),
+        (date(2026, 12, 23), date(2027, 1, 5)),
+    ):
+        hours = vevent("h@u", "20261209T090000", "20261209T100000", summary="Blocus", location="")
+        events = (
+            [ANALYSE] if days is None else [ANALYSE, {**hours, "start": days[0], "end": days[1]}]
+        )
+        sync_classes(sessions, feed(*events), NOW, TZ)
+        with sessions() as s:
+            shares.append(build_input(s, NOW, TZ).spread)
+    assert shares[0] and shares[0] == shares[1] == shares[2]
+
+
 def test_a_room_read_for_the_first_time_is_no_change(sessions: sessionmaker[Session]) -> None:
     """Classes stored before their room was kept (``received`` NULL, issue #38): the next sync
     records the rooms and reports none as changed, not even in what it tells of a class that

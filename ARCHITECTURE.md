@@ -1842,7 +1842,7 @@ Le coût d'un déplacement a deux formules, un écart constaté et non choisi (i
 - séance à début énuméré (`solver._slot_cost`) : déplacée, elle paie le poids **et** le décalage,
   même d'un jour à l'autre ;
 - séance d'une famille (`solver._add_stability`) : déplacée dans son jour local, elle paie le
-  décalage **seul** (au plus 25 h, changement d'heure compris ; décision du 01/12) ; mise un autre
+  moins cher **des deux** : le décalage (atteint le poids vers 4 h) ou le poids ; mise un autre
   jour, d'une autre durée ou retirée, le poids **seul**.
 
 La somme des préférences et de la stabilité reste inférieure au coût de laisser une minute
@@ -1949,7 +1949,7 @@ points, questions et alertes de charge).
 **Situations et statuts** (`summary.status`) : `complete` (tout est placé, tous les trajets
 trouvés par MOTIS, aucune question en attente) ; `partial` (travail ou activité non placé,
 trajet impossible, question ouverte : détail dans le résumé) ; `no_solution` (solveur sans
-réponse dans son temps : inconclusif, l'ancien plan reste) ; `invalid` (violation : rien n'est
+plan : temps écoulé, inconclusif, ou erreur du modèle ; l'ancien plan reste) ; `invalid` (violation : rien n'est
 publié). Échéance impossible : la partie réalisable est planifiée, `deadline_misses` et
 `deadline_capacity` (minutes nécessaires et libres) l'expliquent ; Lia propose une nouvelle
 échéance et la simule (`update_event` puis `plan_now` `dry_run`). Une échéance déjà passée

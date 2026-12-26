@@ -428,7 +428,7 @@ flowchart TD
   s4 --> s5
   s5 --> s6[Tell the coming changes, ask where an unknown location is]
   s6 --> s7{ }
-  s7 -->|"[a change told, or one before what the planner reads]"| s8[Ask for a re-plan, cause ics]
+  s7 -->|"[a change the planner reads (not a room alone, nor an all-day event), told or before its read limit]"| s8[Ask for a re-plan, cause ics]
   s7 -->|"[else]"| s9(((end)))
   s8 --> s9
 ```
