@@ -264,6 +264,9 @@ SOURCE_OPERATIONS = ("create_event", "delete_event", "list_activities")
 CLAUDE = "claude"
 """Claude's client through ``/mcp``: its actor and the owner of its requests, confirmed with
 Claude (user's decisions of 08/12); a client reads it as ``requested_by``."""
+PAGE = "page"
+"""The owner of the previews of Home Assistant's page: never joined nor replaced by Lia's or
+Claude's (issue #77)."""
 LIA = "lia"
 """Lia's client through ``/mcp`` (``api/lia.py``): the conversation agent outside Tempo."""
 INFORMATION_KINDS = frozenset(
