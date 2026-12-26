@@ -823,7 +823,7 @@ Règles du modèle :
   (`shift_minutes`, en heure locale, de l'heure de la règle à l'heure donnée). « Cette
   occurrence et les suivantes » coupe la série (`ops.split_series`) : la suite a la même règle
   et reprend les mêmes lignes, exceptions comprises. L'occurrence choisie change aussi quand elle
-  a été modifiée seule ; commencée, elle garde son heure et, hors objectif, sa durée ;
+  a été modifiée seule ; commencée, elle garde son heure et prend le reste ;
   terminée, elle ne change pas. Une occurrence que le décalage mettrait dans le passé garde son
   heure. Les lignes annulées restent pour l'historique.
 

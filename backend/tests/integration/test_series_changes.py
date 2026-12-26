@@ -14,7 +14,7 @@ from tempo.assistant.catalog import run_operation
 from tempo.db.models import ActivityRow, RecurrenceSeriesRow
 from tempo.domain.ops import expand_all_series
 from tests.integration.test_history import history, state
-from tests.integration.test_operations import ctx, ok
+from tests.integration.test_operations import ctx, ok, time_of
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 
 pytestmark = pytest.mark.integration
@@ -174,3 +174,73 @@ def test_a_goal_changes_from_its_period_under_way(session: Session) -> None:
         at(14, 0),
         at(21, 0),
     ]
+
+
+@pytest.mark.parametrize("scope", ["following", "series"])
+def test_a_late_hour_given_once_begun_keeps_the_days(session: Session, scope: str) -> None:
+    """The occurrence meant is that of the same day, not the one nearest in hours."""
+    ids = add(session, "FREQ=DAILY;COUNT=4", start="2026-12-08T10:00")
+    now = datetime(2026, 12, 8, 10, 30, tzinfo=TZ)
+    change(session, ids[0], scope, start="2026-12-08T23:00", now=now)
+    assert shown(session) == [at(8, 10), at(9, 23), at(10, 23), at(11, 23)]
+
+
+def test_a_flexible_one_not_begun_in_its_window_changes_too(session: Session) -> None:
+    """Its window is open, but its time is still to come."""
+    window: dict[str, Any] = {
+        "start": None,
+        "window_start": "2026-12-08T08:00",
+        "window_end": "2026-12-08T22:00",
+    }
+    ids = add(session, scheduling="flexible", **window)
+    now = datetime(2026, 12, 8, 9, 0, tzinfo=TZ)
+    change(session, ids[0], start="2026-12-08T17:00", duration_minutes=90, now=now)
+    assert [time_of(session, i) for i in ids[:2]] == [
+        [[{"from": f"2026-12-{day}T17:00", "to": f"2026-12-{day}T18:30"}]] for day in ("08", "15")
+    ]
+
+
+def test_a_flexible_series_made_fixed_is_no_longer_held(session: Session) -> None:
+    window: dict[str, Any] = {
+        "start": None,
+        "window_start": "2026-12-08T08:00",
+        "window_end": "2026-12-08T22:00",
+    }
+    ids = add(session, scheduling="flexible", **window)
+    change(session, ids[0], "series", start="2026-12-08T17:00")
+    change(session, ids[0], "series", start="2026-12-08T10:00", scheduling="fixed")
+    assert shown(session)[0] == at(8, 10)
+    assert [time_of(session, i) for i in ids] == [[]] * 4
+
+
+def test_the_last_one_still_to_come_changes(session: Session) -> None:
+    """Put off alone, or kept at its time by a move to the past, after the end of the rule."""
+    ids = add(session, "FREQ=WEEKLY;BYDAY=TU;COUNT=2")
+    ok(session, "update_event", activity_id=ids[1], start="2026-12-18T10:00")
+    now = datetime(2026, 12, 16, 9, 0, tzinfo=TZ)
+    change(session, ids[1], start="2026-12-18T12:00", now=now)
+    assert shown(session) == [at(8, 14), at(18, 12)]
+
+
+def test_the_last_one_kept_at_its_time_still_changes(session: Session) -> None:
+    ids = add(session, "FREQ=WEEKLY;BYDAY=TU;COUNT=2")
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=TZ)
+    change(session, ids[1], "series", start="2026-12-15T09:00", now=now)
+    change(session, ids[1], start="2026-12-15T16:00", now=now)
+    assert shown(session) == [at(8, 14), at(15, 16)]
+
+
+def test_a_begun_one_takes_a_length_and_nothing_else_unasked(session: Session) -> None:
+    ids = add(session, "FREQ=WEEKLY;BYDAY=TU;COUNT=2")
+    now = datetime(2026, 12, 8, 14, 30, tzinfo=TZ)
+    told = change(session, ids[0], start="2026-12-08T16:00", now=now)
+    assert told["occurrences_updated"] == 1  # what follows, told from its own date
+    assert datetime.fromisoformat(told["series"]["window_start"]) == at(15, 16)
+    row = session.get_one(ActivityRow, uuid.UUID(ids[0]))
+    assert not row.user_modified
+    change(session, ids[0], duration_minutes=120, now=now)
+    assert row.latest_end_at == at(8, 16)
+    # Nothing left to move: said, even with something else to change.
+    last = datetime(2026, 12, 15, 16, 30, tzinfo=TZ)
+    late = {"scope": "following", "start": "2026-12-15T20:00", "title": "Chant"}
+    assert "à venir" in refused(session, last, activity_id=ids[1], **late)
