@@ -473,7 +473,7 @@ def set_conditions(
     )
     new = [(weight, [r.payload() for r in ranges]) for weight, ranges in conditions]
     stored = [(row.weight, row.ranges) for row in session.scalars(select(ConditionRow).where(*own))]
-    if sorted(stored, key=repr) == sorted(new, key=repr):
+    if len(stored) == len(new) and all(condition in new for condition in stored):
         return
     session.execute(delete(ConditionRow).where(*own))
     session.add_all(

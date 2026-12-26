@@ -185,8 +185,8 @@ def test_an_element_sent_again_as_it_is_leaves_no_line(session: Session) -> None
         "kind": "training",
         "title": "Fractionné",
         "duration_minutes": 60,
-        "start": "2026-12-08T00:00",
-        "end": "2026-12-13T00:00",
+        "window_start": "2026-12-08T00:00",
+        "window_end": "2026-12-13T00:00",
         "suggested_day": "2026-12-09",
         "suggested_time": "18:00",
     }
@@ -244,8 +244,8 @@ def _begun(session: Session) -> PlanItemRow:
 
 
 Case = Callable[[Session], dict[str, Any]]
-NIGHT = {"wanted": False, "ranges": [{"start": "20:00"}]}
-AWAY = {"place_id": "club", "start": "2026-12-08T18:00", "end": "2026-12-09T08:00"}
+NIGHT: dict[str, Any] = {"wanted": False, "ranges": [{"start": "20:00"}]}
+AWAY: dict[str, Any] = {"place_id": "club", "start": "2026-12-08T18:00", "end": "2026-12-09T08:00"}
 
 
 def _made(name: str, key: str, **args: Any) -> Case:
