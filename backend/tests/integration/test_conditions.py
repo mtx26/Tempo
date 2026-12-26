@@ -466,3 +466,33 @@ def test_revision_given_the_start_of_its_exam_ends_before_it(session: Session) -
         )
     ]
     assert ends and max(ends) <= exam
+
+
+def test_a_study_session_avoided_at_its_time_is_planned_elsewhere(session: Session) -> None:
+    """What Home Assistant's calendar sends for a session of study deleted (#77, user's decision
+    of 26/12: « not at that time »): split work, its other sessions free, keeps its planned
+    total, without a session on the slot."""
+    seed(session)
+    maths = session.scalars(select(ActivityRow).where(ActivityRow.kind == "study")).one()
+
+    def sessions() -> list[tuple[datetime, datetime]]:
+        rows = session.scalars(
+            select(PlanItemRow).where(
+                PlanItemRow.activity_id == maths.id, PlanItemRow.state == "planned"
+            )
+        )
+        return sorted((r.start_at.astimezone(TZ), r.end_at.astimezone(TZ)) for r in rows)
+
+    def total() -> timedelta:
+        return sum((end - start for start, end in sessions()), timedelta())
+
+    plan(session)
+    planned = total()
+    begin, end = sessions()[-1]
+    assert planned and len(sessions()) > 1
+    slot = {"from": f"{begin:%Y-%m-%dT%H:%M}", "to": f"{end:%Y-%m-%dT%H:%M}"}
+    ok(session, "update_event", activity_id=str(maths.id), clear_time=True)
+    condition(session, wanted=False, strict=True, activity_id=str(maths.id), ranges=[slot])
+    plan(session)
+    assert not [s for s in sessions() if s[0] < end and s[1] > begin]
+    assert total() == planned

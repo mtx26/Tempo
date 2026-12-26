@@ -182,6 +182,33 @@
     },
     "schedule_fetch_failed": {
       "message": "Could not fetch the Tempo schedule: {error}"
+    },
+    "change_refused": {
+      "message": "Tempo refused this change: {error}"
+    },
+    "change_failed": {
+      "message": "This change could not be sent to Tempo: {error}"
+    },
+    "event_not_found": {
+      "message": "This event is no longer in Tempo's plan: reload the calendar."
+    },
+    "event_closed": {
+      "message": "This event is already closed ({state}): it cannot be changed here."
+    },
+    "session_begun": {
+      "message": "This session has already begun: it cannot be moved elsewhere."
+    },
+    "recurrence_not_editable": {
+      "message": "The recurrence of an existing event cannot be changed here: ask the assistant, or delete the event and add it again."
+    },
+    "all_day_not_editable": {
+      "message": "An event cannot be switched between all day and a time: delete it and add it again."
+    },
+    "work_length_not_editable": {
+      "message": "The length of a study or task session is chosen by Tempo: ask the assistant to change the total work."
+    },
+    "change_unknown": {
+      "message": "Tempo did not answer in time: the change may still be applied. Check the calendar before trying again."
     }
   }
 }

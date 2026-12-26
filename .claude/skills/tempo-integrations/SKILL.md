@@ -11,7 +11,8 @@ prise en charge. Réutilise les intégrations et mécanismes existants pour Assi
 les calendriers, les notifications, les tâches et les capteurs lorsqu'ils couvrent
 le besoin et les exigences de sécurité.
 
-Garde les mutations métier dans la conversation Assist et l'API interne. Préserve
+Garde les mutations métier dans la conversation Assist, le formulaire natif des calendriers
+« Planning » et « Entraînements » (ARCHITECTURE.md §2, #77) et l'API interne. Préserve
 l'affichage passif et la configuration technique dans Home Assistant. Évite les
 services intermédiaires sans responsabilité nécessaire. Supprime les
 synchronisations redondantes une fois un chemin de référence vérifié.

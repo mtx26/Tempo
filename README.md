@@ -21,7 +21,7 @@ when to leave.
 - **Deadlines.** Study and tasks are split into sessions spread before their deadline, never after it without your approval.
 - **Transport.** Trips between commitments are mandatory and routed door to door on Belgian public transport by a self-hosted MOTIS.
 - **Stability.** Replanning keeps the existing schedule; fixed and started items never move, and a time you give holds its activity.
-- **Home Assistant.** Read-only calendars, a to-do list, sensors and notifications, including departure alerts checked against the phone's real position.
+- **Home Assistant.** Calendars you can edit by hand for small changes, a to-do list, sensors and notifications, including departure alerts checked against the phone's real position.
 - **Questions through Lia.** Tempo's questions and planning problems go to Lia first: she answers alone when her tools prove it, and otherwise asks you with one notification.
 - **Connected services.** coachbox adds the coach's sessions through the same operations as the conversation.
 

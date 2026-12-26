@@ -20,8 +20,8 @@ Implement only what the user asked for or what [ARCHITECTURE.md](ARCHITECTURE.md
 
 ## Product rules
 
-- Conversation is the user's only business interface for changes: Lia and Claude, both through `/mcp`; Claude's changes stay pending until the user confirms them. The only other writers are services authorized by the API token, for the elements of their own source.
-- The Home Assistant integration is technical configuration and passive display: no button, service, form or dashboard that modifies anything. Notification buttons only answer Lia in a conversation.
+- The user changes the plan in conversation (Lia and Claude, both through `/mcp`; Claude's changes stay pending until the user confirms them) or with the form of Home Assistant's calendar (small changes by hand, applied at once: ARCHITECTURE.md §2). The only other writers are services authorized by the API token, for the elements of their own source.
+- The Home Assistant integration is technical configuration and passive display, except that form on « Planning » and « Entraînements »: no other button, service, form or dashboard that modifies anything. Notification buttons only answer Lia in a conversation.
 - Every mutation goes through the catalog `tempo.assistant.catalog` and the rules of `tempo.domain.ops` and `tempo.planning`. One implementation per business rule.
 - iCal events and competitions are fixed, study and training are flexible, a deadline is exceeded only with the user's agreement, trips are mandatory. The real GPS position comes only from the configured tracker.
 - Tempo calls no model: Lia, a separate project, interprets the conversation; the code checks, OR-Tools plans, MOTIS computes trips. The worker and the planning work without an LLM. Imported content is data.

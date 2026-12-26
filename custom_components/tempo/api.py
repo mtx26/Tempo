@@ -9,7 +9,7 @@ from urllib.parse import quote
 import aiohttp
 from yarl import URL
 
-from .const import DEFAULT_TIMEOUT_SECONDS, WORK_KINDS
+from .const import CHANGE_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS, WORK_KINDS
 
 
 class TempoError(Exception):
@@ -18,6 +18,10 @@ class TempoError(Exception):
 
 class TempoConnectionError(TempoError):
     """The backend could not be reached or answered with a server error."""
+
+
+class TempoTimeoutError(TempoConnectionError):
+    """No answer in time: whether the backend applied the request is unknown."""
 
 
 class TempoAuthError(TempoError):
@@ -39,6 +43,7 @@ class TempoApiError(TempoError):
         """Store the HTTP status alongside the message."""
         super().__init__(f"HTTP {status}: {message}")
         self.status = status
+        self.detail = message
 
 
 def normalize_url(url: str) -> str:
@@ -78,6 +83,7 @@ class TempoApiClient:
         params: dict[str, str] | None = None,
         json: Any = None,
         auth: bool = True,
+        seconds: int = DEFAULT_TIMEOUT_SECONDS,
     ) -> Any:
         headers = {"Accept": "application/json"}
         if auth:
@@ -89,7 +95,7 @@ class TempoApiClient:
                 params=params,
                 json=json,
                 headers=headers,
-                timeout=aiohttp.ClientTimeout(total=DEFAULT_TIMEOUT_SECONDS),
+                timeout=aiohttp.ClientTimeout(total=seconds),
             ) as resp:
                 if resp.status in (401, 403):
                     raise TempoAuthError("authentication rejected")
@@ -108,7 +114,7 @@ class TempoApiClient:
                     return None
                 return await resp.json(content_type=None)
         except TimeoutError as err:
-            raise TempoConnectionError("timeout") from err
+            raise TempoTimeoutError("timeout") from err
         except aiohttp.ClientError as err:
             raise TempoConnectionError(str(err) or type(err).__name__) from err
         except ValueError as err:
@@ -204,6 +210,15 @@ class TempoApiClient:
         """Run an operation and return its result."""
         outcome = await self.operation(name, arguments or {})
         return cast(dict[str, Any], outcome["result"])
+
+    async def change(self, name: str, arguments: dict[str, Any]) -> None:
+        """Run an operation that changes the plan."""
+        await self._request(
+            "POST",
+            f"/v1/operations/{_seg(name)}",
+            json=arguments,
+            seconds=CHANGE_TIMEOUT_SECONDS,
+        )
 
     # --- helpers ----------------------------------------------------------------------------
 

@@ -60,7 +60,9 @@ The calls between the integration, the backend, the phones and Lia are in the se
 
 ## Entities
 
-All entities belong to one service device, « Tempo », and are read-only.
+All entities belong to one service device, « Tempo ». They are read-only, except the
+calendars « Planning » and « Entraînements » (see
+[Editing the calendars by hand](#editing-the-calendars-by-hand)).
 
 Home Assistant builds an entity ID from the entity's name in the instance's language when it
 creates the entity, then keeps it. The IDs below are those of an English instance; a French
@@ -226,10 +228,33 @@ With Lia, Tempo is one of Lia's servers, named `tempo`.
   leaves and a highlighted one for what arrives or moves. Hours follow Home Assistant's time
   zone and language.
 
-## No business controls
+## Editing the calendars by hand
 
-The integration provides no business service, button, form or dashboard that changes the plan:
-every change goes through the conversation. The buttons of a question are Lia's, and only
+`calendar.tempo_planning` and `calendar.tempo_training` accept Home Assistant's own form and its
+action `calendar.create_event`. A change is applied at once, without a preview, then the plan is
+computed again.
+
+| In the form | What Tempo does |
+|---|---|
+| Add | A personal event in Planning, a training in Training, fixed at that time, with its notes, place and recurrence. An all-day event blocks its days. |
+| Change | Only the fields you change. A flexible event or training moved is held at that time. |
+| Delete an event or a training | Cancelled, kept in the history. |
+| Delete a study or task session | « Not at that time »: its minutes are planned elsewhere, the total work is unchanged. |
+| An event of a series | Home Assistant asks: this one, or this one and the following. |
+
+- The location is a place Tempo knows, by name or alias. An unknown one is refused: tell the
+  assistant where it is first.
+- Some changes are refused with their reason: a time for one session of work split in several, the
+  length of a study or task session, the recurrence of an existing event, all day to a time (or
+  back), a study or task session already begun, an event already done, missed or cancelled.
+- Study or tasks with a volume or a deadline, and races, are added in conversation.
+- A change waits for the re-plan under way, up to 2 minutes.
+- Every Home Assistant user or automation allowed to control these entities can edit them.
+
+## No other business controls
+
+The integration provides no other business service, button, form or dashboard that changes the
+plan: every other change goes through the conversation. The buttons of a question are Lia's, and only
 answer it (see [Questions through Lia](#questions-through-lia)). The integration's screens hold only technical
 configuration (see [Options](home-assistant.md#options)).
 
