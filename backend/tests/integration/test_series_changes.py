@@ -244,3 +244,47 @@ def test_a_begun_one_takes_a_length_and_nothing_else_unasked(session: Session) -
     last = datetime(2026, 12, 15, 16, 30, tzinfo=TZ)
     late = {"scope": "following", "start": "2026-12-15T20:00", "title": "Chant"}
     assert "à venir" in refused(session, last, activity_id=ids[1], **late)
+
+
+@pytest.mark.parametrize("cancelled", ["following", "series"])
+def test_one_restored_of_a_cancelled_series_changes_alone(session: Session, cancelled: str) -> None:
+    ids = add(session, "FREQ=WEEKLY;BYDAY=TU")
+    ok(session, "cancel_event", activity_id=ids[0], scope=cancelled)
+    ok(session, "update_event", activity_id=ids[2], restore=True)
+    change(session, ids[2], title="Chant")
+    expand_all_series(session, NOW + timedelta(days=40))
+    assert (shown(session), shown(session, "Chant")) == ([], [at(22, 14)])
+
+
+def test_a_whole_flexible_series_changes_today_too(session: Session) -> None:
+    window: dict[str, Any] = {"start": None, "window_start": "2026-12-08T08:00"}
+    ids = add(session, scheduling="flexible", window_end="2026-12-08T22:00", **window)
+    now = datetime(2026, 12, 8, 9, 0, tzinfo=TZ)
+    for hour in (17, 18):  # asked twice: changed with its series, never apart
+        change(session, ids[0], "series", start=f"2026-12-08T{hour}:00", now=now)
+        assert [time_of(session, i) for i in ids[:2]] == [
+            [[{"from": f"2026-12-{day}T{hour}:00", "to": f"2026-12-{day}T{hour + 1}:00"}]]
+            for day in ("08", "15")
+        ]
+    # Made fixed, it is no longer held either.
+    change(session, ids[0], start="2026-12-08T19:00", scheduling="fixed", now=now)
+    assert time_of(session, ids[0]) == [] and shown(session)[0] == at(8, 19)
+
+
+def test_a_length_already_over_is_for_the_following_ones(session: Session) -> None:
+    ids = add(session, duration_minutes=120)
+    now = datetime(2026, 12, 8, 15, 30, tzinfo=TZ)
+    change(session, ids[0], duration_minutes=60, now=now)
+    rows = [session.get_one(ActivityRow, uuid.UUID(i)) for i in ids]
+    assert [r.duration_minutes for r in rows] == [120, 60, 60, 60]
+
+
+def test_the_day_moved_is_that_of_the_one_chosen(session: Session) -> None:
+    """Tuesday, under way, given Wednesday: as near to Thursday, it moves one day on. Told from
+    the first one moved, not from one changed alone."""
+    ids = add(session, "FREQ=WEEKLY;BYDAY=TU,TH;COUNT=4")
+    ok(session, "update_event", activity_id=ids[1], start="2026-12-10T09:00")
+    now = datetime(2026, 12, 8, 14, 30, tzinfo=TZ)
+    told = change(session, ids[0], start="2026-12-09T15:00", now=now)
+    assert shown(session) == [at(8, 14), at(10, 9), at(16, 15), at(18, 15)]
+    assert datetime.fromisoformat(told["series"]["window_start"]) == at(16, 15)

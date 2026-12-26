@@ -1696,6 +1696,7 @@ def _apply_time_changes(
                 raise OpError("indiquez l'heure à laquelle l'activité devient fixe")
             begin = _local(chosen, ctx.tz)
             row.earliest_start_at, row.latest_end_at = begin, begin + _length(row)
+            set_conditions(ctx.session, row.id, "time", True, [])  # no longer held
             row.place(None)
         elif not window:
             raise OpError("indiquez la fenêtre dans laquelle Tempo peut la placer")
@@ -1880,7 +1881,10 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
     # Begun, the one chosen keeps its time and takes the rest; over, it stays as it is.
     alone = body
     if begun:
-        timeless = {"start": None, "clear_time": False, "scheduling": None}
+        timeless: dict[str, Any] = {"start": None, "clear_time": False, "scheduling": None}
+        length = timedelta(minutes=body.duration_minutes or 0)
+        if row.scheduling == "fixed" and row.earliest_start_at + length <= ctx.now:
+            timeless["duration_minutes"] = None  # already longer than that
         alone = body.model_copy(update=timeless)
     kept = begun and (over or not _template_changes(ctx, alone, row))
     if series.ended_at is not None or not starts_from(series, ctx.now):
@@ -1900,14 +1904,19 @@ def _update_series(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -> dic
         series = split_series(ctx.session, series, row.occurrence_key or "", ctx.now)
     updated = update_series(ctx.session, series, changes, ctx.now)
     expand_series(ctx.session, series, ctx.now, ctx.new_id)
-    if following and not kept and (row.user_modified or row.earliest_start_at < ctx.now):
-        _apply_event_changes(ctx, row, alone)  # the one chosen, not rebuilt with the others
+    # The one chosen, when not rebuilt with the others: begun, its window open or changed alone.
+    own = row.user_modified
+    apart = own or row.earliest_start_at < ctx.now
+    if apart and not kept and (following or not (begun or own)):
+        _apply_event_changes(ctx, row, alone)
+        row.user_modified = own  # changed with its series
         updated += 1
     if begun and (following or moved):  # told from the first one to come
         first = ctx.session.scalar(
             select(func.min(ActivityRow.earliest_start_at)).where(
                 ActivityRow.series_id == series.id,
                 ActivityRow.status == "active",
+                ActivityRow.user_modified.is_(False),
                 ActivityRow.earliest_start_at >= ctx.now,
             )
         )
@@ -1942,7 +1951,7 @@ def _series_shift(
         near = occurrences(series, start - year, start + year)
         key = min(
             near,
-            key=lambda o: (abs(o.start.date() - local.date()), abs(o.start - local)),
+            key=lambda o: (abs(o.start.date() - local.date()), o.key != key, abs(o.start - local)),
             default=Occurrence(key, start),
         ).key
     wall = local.replace(tzinfo=None) - datetime.fromisoformat(key)

@@ -443,7 +443,9 @@ def split_series(
 ) -> RecurrenceSeriesRow:
     """The series of occurrence ``from_key`` and the following ones, to change apart: the same
     rule, and the same occurrences, those changed or cancelled alone included. ``series``
-    itself when it has none before."""
+    itself when it has none before, or has ended (cancelled, one of it restored since)."""
+    if series.ended_at is not None:
+        return series
     tz = ZoneInfo(series.timezone)
     rule = _recurrence_rule(series.rrule, series.dtstart.astimezone(tz))
     if occurrence_key(next(iter(rule))) >= from_key:
