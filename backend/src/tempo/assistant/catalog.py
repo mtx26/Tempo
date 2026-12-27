@@ -1755,11 +1755,12 @@ def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
             _before(ctx, part, end)
         row.latest_end_at = end
         changed.append("deadline")
-        end_parts(ctx.session, row)
     if body.window_start is not None:
         row.earliest_start_at = _local(body.window_start, ctx.tz)
         changed.append("window")
     _coherent(ctx.tz, row.kind, row.earliest_start_at, row.latest_end_at, None)
+    if "deadline" in changed:
+        end_parts(ctx.session, row)
     if {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}:
         row.session_min, row.session_max = _bounds(body, row)
         changed.append("sessions")
