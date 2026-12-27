@@ -74,14 +74,15 @@ def tick(
     """One scheduling round; each job records its own outcome in ``job_run``."""
     if due_series:
         run_job(sessions, "series", lambda: series_job(sessions, now))
+    # Before what may be slow, and the re-plan, which closes what ended during an outage, its
+    # reminders with it.
+    run_job(sessions, "reminders", lambda: reminders_job(sessions, now, tz))
     if isinstance(routing, MotisClient):
         run_job(
             sessions,
             "refresh_travel",
             lambda: refresh_travel(sessions, routing.refresh_itinerary, now),
         )
-    # Before the re-plan, which closes what ended during an outage, its reminders with it.
-    run_job(sessions, "reminders", lambda: reminders_job(sessions, now, tz))
     run_job(
         sessions, "replan", lambda: replan_job(sessions, routing, now, tz), records_success=True
     )

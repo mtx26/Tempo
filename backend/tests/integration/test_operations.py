@@ -1346,6 +1346,10 @@ def test_a_reminder_sent_then_missed_at_its_new_time_is_sent_late(session: Sessi
     ok(session, "update_event", activity_id=made, start="2026-12-09T15:00")
     _last_success(session, at(9, 14))
     assert reminders_job(sessions, at(9, 15, 5), TZ) == 1
+    ok(session, "update_event", activity_id=made, start="2026-12-10T18:00")
+    _last_success(session, at(10, 14))
+    ok(session, "update_event", activity_id=made, start="2026-12-10T14:20")  # brought closer
+    assert reminders_job(sessions, at(10, 14, 25), TZ) == 1
 
 
 def test_what_nobody_missed_is_not_announced_late(session: Session) -> None:

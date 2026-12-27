@@ -374,9 +374,9 @@ def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
 def _reminder_due(
     session: Session, row: ReminderRow, now: datetime, tz: ZoneInfo, since: datetime
 ) -> list[datetime]:
-    """Due instants of ``row`` until ``now``. However late, those missed (after ``since``: the
+    """Due instants of ``row`` until ``now``. However late, those missed since ``since`` (the
     last success of the job, the creation of the reminder) are said, nothing is dropped in
-    silence (#59); not those of an activity moved into the past or begun before the reminder.
+    silence (#59); not those of an activity already begun then.
     Before a flexible activity, each session still planned. Cancels the reminder when its target
     is gone."""
     if row.target_type == "time":
@@ -399,7 +399,7 @@ def _reminder_due(
     if last is not None and now >= last + REMINDER_GRACE:
         row.status = "done"  # the target is long past: nothing left to follow
     before = timedelta(minutes=row.offset_minutes)
-    return [s - before for s in starts if s - before <= now and (now < s or s - before > since)]
+    return [s - before for s in starts if s - before <= now and s > since]
 
 
 def reminders_job(sessions: Sessions, now: datetime, tz: ZoneInfo) -> int:

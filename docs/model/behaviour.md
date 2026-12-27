@@ -499,8 +499,8 @@ One round every 30 s (`worker/__main__.py` `tick`), until SIGTERM or SIGINT. The
 this order; each records its outcome in `job_run`, and a failing job never stops the next ones.
 
 1. `series`: recurring series expanded, every 30 min.
-2. `refresh_travel`: native itineraries of nearby trips (with MOTIS only).
-3. `reminders`: due reminders notified.
+2. `reminders`: due reminders notified.
+3. `refresh_travel`: native itineraries of nearby trips (with MOTIS only).
 4. `replan` ([D10](#d10--replanning)): when requested, for the first plan, or when older than 6 h; 15 min after a failed attempt.
 5. `departure_check`, every 2 min ([D22](#d22--departure-check)).
 6. `retention` and `conversation_retention`: once a day from 04:00.
