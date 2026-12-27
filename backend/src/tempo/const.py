@@ -106,9 +106,10 @@ WORKER_SOLVER_SECONDS = 30.0
 """Time limit of a calculation by the worker (initial value, adjusted on measurement)."""
 CONVERSATION_SOLVER_SECONDS = 20.0
 """Time limit of a calculation asked in the conversation (``plan_now``, simulation)."""
-COMFORT_PATIENCE_SECONDS = 3.0
-"""The last goal of a calculation (journeys, gently lighter days) stops when nothing better comes
-for this long: measured on 27/12, what comes later moves a few minutes, and someone waits."""
+GOAL_PATIENCE_SECONDS = 5.0
+"""The goals after the first one (deadlines, comfort: ``solver.solve``) stop when nothing better
+comes for this long: measured on 27/12, what comes later moves a few minutes, and someone
+waits."""
 
 # Objective weights. Leaving work unplanned dominates every preference an item can accumulate
 # (tests/test_scheduler.py), so a preference never makes something unplanned.

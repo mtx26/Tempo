@@ -1814,26 +1814,33 @@ demande située, `BRIEF_SESSION_COST` pour les autres ; issue #47).
 (étude, tâche, entraînement, sortie) ; aucune catégorie n'est planifiée avant une autre (un
 seul modèle). Ce poids ne décide qu'à échéances égales : l'ordre des échéances le précède.
 
-**Ordre des buts** (`solver._Search`, décisions de l'utilisateur du 23/12 et du 27/12). Un seul
+**Ordre des buts** (`solver.solve`, décisions de l'utilisateur du 23/12 et du 27/12). Un seul
 modèle, des buts atteints l'un après l'autre dans le même temps imparti ; chacun part de la
 solution du précédent et n'abandonne rien de ce qu'il a obtenu :
-1. le travail non placé de chaque échéance, la plus proche d'abord, sans échéance en dernier
-   (`_Builder.shortfalls`). L'échéance est la fin de l'activité, quelle que soit la catégorie :
-   la fin de fenêtre d'un entraînement ou d'une sortie compte comme celle d'une étude. Une
-   échéance déjà toute placée ne demande aucun calcul ;
-2. le placement, les préférences et la stabilité (tableau ci-dessous) ;
+1. le placement, les préférences et la stabilité (tableau ci-dessous), depuis le plan publié ;
+2. seulement s'il manque du travail : ce qui manque va aux échéances les plus lointaines, puis
+   au travail sans échéance (`_Builder.shortfalls`), et le but 1 est repris sans revenir dessus.
+   Une minute d'une échéance vaut autant de minutes de la suivante que le calcul exact le
+   permet (des dizaines avec sept échéances, des milliers avec quatre). L'échéance est la fin
+   de l'activité, quelle que soit la catégorie : la fin de fenêtre d'un entraînement ou d'une
+   sortie compte comme celle d'une étude ;
 3. les minutes de trajet, puis la pente douce (`_Builder.comfort`). Une heure de plus dans une
    journée coûte plus que la précédente et chaque minute attend ses jours : une heure de plus
    un même jour pèse autant que deux jours d'attente. La charge d'un jour compte tout ce qui y
-   est fixe ou placé. L'heure dans la journée compte aussi, pour 1/24 de jour. À ce rang
-   seulement, rien de nouveau ne commence, ni ne demande de partir, pendant la validité d'un
-   aperçu (`PLAN_PROPOSAL_VALIDITY`) quand autre chose est possible : il serait périmé avant
-   l'accord (`_Builder._hurried`).
+   est fixe ou placé, périodes incertaines comprises.
 
-Chaque but reçoit la moitié du temps restant, le dernier tout le reste, mais il s'arrête après
-3 s sans mieux (`COMFORT_PATIENCE_SECONDS`) : une même demande peut s'arrêter avant le meilleur
-plan. Le statut, l'objectif et la borne de l'audit sont ceux du but 2.
-Un plan publié est gardé : le but 3 ne déplace rien que la stabilité retient.
+Un plan publié est gardé : le but 3 ne déplace rien que la stabilité retient. Choix techniques,
+sans décision de l'utilisateur :
+- l'heure dans la journée compte aussi au but 3, pour 1/24 de jour ;
+- au même rang, rien de nouveau ne commence, ni ne demande de partir, pendant la validité d'un
+  aperçu (`PLAN_PROPOSAL_VALIDITY`) quand autre chose est possible : il serait périmé avant
+  l'accord (`_Builder._hurried`) ;
+- dès qu'il a une solution, un but s'arrête à la moitié du temps restant ; le dernier a tout le
+  reste et s'arrête après 5 s sans mieux (`GOAL_PATIENCE_SECONDS`). Une même demande peut donc
+  s'arrêter avant le meilleur plan.
+
+L'audit porte l'objectif du but 1 dans le plan obtenu et sa meilleure borne ; le statut n'est
+optimal que si les échéances le sont aussi.
 
 **Coefficients** (`const.py`, équilibre vérifié par `tests/test_scheduler.py`) :
 
@@ -2068,7 +2075,7 @@ l'architecture E, §13) :
 
 **Performance** : un calcul dispose de 30 s dans le worker (`WORKER_SOLVER_SECONDS`) et de
 20 s dans la conversation (`CONVERSATION_SOLVER_SECONDS`, `plan_now` et simulation), comptées
-depuis la construction du modèle, pour une seule résolution (démarrage glouton, arrêt sur borne prouvée).
+depuis la construction du modèle, tous les buts compris (démarrage glouton, « Ordre des buts »).
 Ces valeurs initiales seront ajustées sur mesure. CP-SAT tourne avec 8 fils (`solver.solve`,
 `workers=8`), quel que soit le nombre de cœurs de l'hôte ; à 8 fils, la recherche n'est pas
 déterministe (§12, issue #40).
@@ -3013,11 +3020,11 @@ mesures et prototypes de conception sont conservés hors dépôt.
     (`travel_profile`). Ces profils sont construits la nuit dans l'ordre de classement du
     routage, avec les préférences de transport.
   - L'origine GPS et les paires sans profil sont routées en direct.
-  - Une seule résolution, sans réparation : un plan que le validateur refuse n'est pas publié
+  - Un seul modèle, sans réparation : un plan que le validateur refuse n'est pas publié
     et le plan publié reste (§8). Le validateur reste indépendant.
 - **Objectif.**
   - Un objectif pondéré pour le placement, les préférences et la stabilité. Depuis le 27/12, les
-    échéances le précèdent et le confort le suit (§8, « Ordre des buts ») : un seul objectif pour
+    échéances (quand il manque du travail) et le confort le suivent (§8, « Ordre des buts ») : un seul objectif pour
     tout n'améliorait rien une fois sur deux avec les cours, dans le même temps (issue #60).
   - Placement à 5 000 par minute pour tout ce que Tempo place (poids unique, §8), dominance
     des préférences vérifiée à la construction du modèle.

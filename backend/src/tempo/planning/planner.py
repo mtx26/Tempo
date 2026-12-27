@@ -19,8 +19,9 @@ takes an ``engine.PlanningInput`` and gives an ``engine.PlanningOutcome``
    (``engine.leaving``, ``engine._start``, ``engine._since``). The end of a planned location
    the user is at then is a fixed node where the chain starts again (``_Node.stay``): an
    activity inserted before it leaves the user there by then (``engine._at_end``).
-3. One CP-SAT resolution (``scheduler.solver``, budget ``PlanningInput.solver_seconds`` from the
-   building of the model: the journeys sought before it take nothing from it).
+3. One CP-SAT model, its goals one after the other (``scheduler.solver``, budget
+   ``PlanningInput.solver_seconds`` from the building of the model: the journeys sought
+   before it take nothing from it).
 4. Publication from the model's choices: ``route_outings`` on the final events gives the
    anchors, issues and questions, each journey being the one the model reserved
    (``PlanResult.passages``), never routed again. One exception, the tolerance: on an arc to or

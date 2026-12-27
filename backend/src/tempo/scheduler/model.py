@@ -433,7 +433,7 @@ class PlanResult:
     prepared_seconds: float | None = None
     """From the start of planning to the solve (routing tables included)."""
     solver_seconds: float | None = None
-    """CP-SAT's own wall time."""
+    """The wall time of the searches, all goals included."""
 
     @property
     def measures(self) -> dict[str, Any]:

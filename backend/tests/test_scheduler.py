@@ -371,6 +371,17 @@ def test_the_nearest_deadline_passes_first_even_when_less_is_placed(order: int) 
     assert [a.demand for a in placed(result)] == ["near"] and result.unplaced == ["far"]
 
 
+def test_many_deadlines_too_much_work_still_fill_the_time() -> None:
+    """Six examinations every other day, more work than time: what is missing goes to the
+    latest ones, and hardly any time stays free (a search a deadline left the last ones out,
+    their time free)."""
+    days = [Interval(at(d, 8), at(d, 18)) for d in range(7, 13)]
+    demands = [study(f"e{k}", f"e{k}", 900, at(8 + k, 8)) for k in range(6)]
+    result = run(problem(availability=days, demands=demands))
+    assert minutes(result, "e0") + minutes(result, "e1") >= 1050  # of 1200
+    assert sum(b.minutes for b in blocks(result)) >= 3000 and result.objective is not None
+
+
 def test_days_start_fuller_and_lighten_gradually() -> None:
     """Decision of the user (27/12, #60): neither all at once nor evenly until the eve. Twelve
     hours, six days of up to eight: two hours a day would be even, two days full the earliest."""
