@@ -577,21 +577,14 @@ def _brittle_problem() -> PlanningInput:
 BRITTLE_TRAINS = Timetable([at(8, 7, 5), at(8, 9, 15), at(8, 12, 30)])  # 12:30: way home
 
 
-def test_a_calculation_takes_one_resolution(
+def test_a_calculation_whose_work_all_fits_takes_two_or_three_resolutions(
     solves: list[int],
 ) -> None:
-    plan(
-        data(commitments=[lecture(8, 10, 12)], demands=[study("a", "a", 120, at(10, 23, 59))]),
-        FakeRouting(),
-    )
-    assert len(solves) == 1
-
-
-def test_a_calculation_needing_real_journeys_takes_one_resolution(
-    solves: list[int],
-) -> None:
-    plan(_brittle_problem(), BRITTLE_TRAINS)
-    assert len(solves) == 1
+    """One for the deadlines, one for the preferences (none when the first solution already has
+    them all), one for the comfort (``solver._Search``); never one a deadline."""
+    demands = [study(i, i, 60, at(d, 23, 59)) for i, d in (("a", 8), ("b", 9), ("c", 10))]
+    plan(data(commitments=[lecture(8, 10, 12)], demands=demands), FakeRouting())
+    assert 2 <= len(solves) <= 3
 
 
 def test_a_session_with_a_feasible_slot_and_real_journeys_is_placed() -> None:

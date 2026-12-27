@@ -40,6 +40,7 @@ import bisect
 import functools
 import itertools
 import math
+import threading
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -51,14 +52,15 @@ from ortools.sat.python import cp_model
 
 from tempo.const import (
     BRIEF_SESSION_COST,
+    COMFORT_PATIENCE_SECONDS,
     CONDITION_PER_MINUTE,
     DISTRIBUTION_PER_MINUTE,
     HOME_STAY,
     MISSING_BREAK_COST,
+    PLAN_PROPOSAL_VALIDITY,
     SAME_ACTIVITY_COST,
     SHORT_BLOCK_COST,
     STABILITY_COST,
-    UNPLANNED_DUE_PER_MINUTE,
     UNPLANNED_PER_MINUTE,
 )
 from tempo.scheduler.model import (
@@ -287,10 +289,12 @@ class _Builder:
         self.hinters: dict[int, list[Callable[[Span | None], None]]] = {}
         """By session of a family: what hints the variables of its soft conditions given its span
         (None: absent), so that a greedy hint is a whole solution (``_condition``)."""
+        self.objective: cp_model.LinearExprT = 0
+        """Placing, then the preferences and stability (``build``)."""
         self.bound = 0
         """The most the other costs (preferences, stability) can add up to."""
-        self.due = 0
-        """The most minutes of work with a deadline that can be left unplaced."""
+        self.missing: dict[datetime | None, list[cp_model.LinearExprT]] = {}
+        """The minutes left unplaced by deadline (None: none)."""
         self.candidates: dict[int, tuple[int, list[int], list[int]]] = {}
         self.ways: list[_Way] = []
         self.circuit: list[cp_model.IntVar] = []
@@ -400,19 +404,28 @@ class _Builder:
         self.scale = self._dominance()
         preferences = cp_model.LinearExpr.sum(self.penalties)
         placing = cp_model.LinearExpr.sum(self.placing)
-        model.minimize(preferences + self.scale * placing)
+        self.objective = preferences + self.scale * placing
 
     def _prefer(self, cost: cp_model.LinearExprT, most: int) -> None:
         """A preference or stability cost, at most ``most``."""
         self.penalties.append(cost)
         self.bound += most
 
-    def _place(self, minutes: cp_model.LinearExprT, most: int, due: bool) -> None:
-        """Minutes of work left unplaced (at most ``most``), each at ``UNPLANNED_PER_MINUTE``,
-        ``UNPLANNED_DUE_PER_MINUTE`` with a deadline (``due``): scaled (``_dominance``)."""
-        cost = (UNPLANNED_DUE_PER_MINUTE if due else UNPLANNED_PER_MINUTE) * minutes
-        self.due += most if due else 0
-        self.placing.append(cost)
+    def _place(self, minutes: cp_model.LinearExprT, demand: Demand) -> None:
+        """Minutes of the demand left unplaced, each at ``UNPLANNED_PER_MINUTE``: scaled
+        (``_dominance``)."""
+        self.placing.append(UNPLANNED_PER_MINUTE * minutes)
+        self.missing.setdefault(demand.end and utc(demand.end), []).append(minutes)
+
+    def shortfalls(self) -> list[cp_model.LinearExpr]:
+        """The minutes left unplaced for each deadline, the nearest first, those without
+        deadline last (decision of the user, 23/12: whatever the category)."""
+        dated = sorted(end for end in self.missing if end is not None)
+        return [
+            cp_model.LinearExpr.sum(self.missing[end])
+            for end in [*dated, None]
+            if end in self.missing
+        ]
 
     def _soft(self, condition: SoftCondition) -> _Soft:
         """A soft condition in minutes, converted once (shared by the demands it concerns)."""
@@ -584,7 +597,7 @@ class _Builder:
                 self._prefer(DISTRIBUTION_PER_MINUTE * excess, DISTRIBUTION_PER_MINUTE * 24 * 60)
         unplanned = model.new_int_var(0, need, f"unplanned_{demand.id}")
         model.add(sum(b.effective for b in mine) + unplanned == need)
-        self._place(unplanned, need, demand.due)
+        self._place(unplanned, demand)
 
     def _add_family(
         self, demand: Demand, day: int, free: list[Span], need: int, softs: list[_Soft]
@@ -726,18 +739,9 @@ class _Builder:
         different total unplaced differ by more than all the preferences and stability costs
         of the plan together (``bound``): no preference ever leaves something unplaced. Their
         unplaced totals differ by a multiple of ``step`` (the grid of the families, the lengths
-        of the sessions at enumerated starts), so their placement costs by at least
-        ``UNPLANNED_PER_MINUTE * step`` less the tie-break of the minutes due they exchange (at
-        most those of the calculation, within the horizon): ``margin``. The total placement
-        dominates the tie-break too while ``margin`` is positive, that is while the minutes due
-        stay under ``UNPLANNED_PER_MINUTE * step`` (step 15 with families only, 5 with sessions
-        of whole 5 minutes: always within a 14-day horizon, 20 160 minutes); beyond, one step
-        of placement could be exchanged for more minutes due. Two plans leaving the same total
-        differ by the tie-break and the preferences only."""
+        of the sessions at enumerated starts)."""
         step = math.gcd(self.prefs.granularity_minutes, *(a.item.minutes for a in self.activities))
-        tie = UNPLANNED_DUE_PER_MINUTE - UNPLANNED_PER_MINUTE
-        margin = UNPLANNED_PER_MINUTE * step - tie * min(self.due, self.h_end - self.h_start)
-        return self.bound // max(1, margin) + 1
+        return self.bound // (UNPLANNED_PER_MINUTE * step) + 1
 
     def _add_activity(self, index: int, piece: Piece) -> None:
         """A session of fixed length at one of its candidate starts, or absent; that of a split
@@ -746,7 +750,7 @@ class _Builder:
         duration, starts, costs = self._candidates(index, piece)
         low = max(self.clock.ceil(piece.demand.start), self.h_start)
         present = model.new_bool_var(f"a_present_{index}")
-        self._place(duration * (1 - present), duration, piece.demand.due)
+        self._place(duration * (1 - present), piece.demand)
         if not starts:
             model.add(present == 0)
             starts, costs = [max(low, 0) // g * g], [0]  # absent: no cost
@@ -1478,6 +1482,113 @@ class _Builder:
             self.model.add_element(index, values, self.tables[key])
         return self.tables[key]
 
+    # -- journeys, balanced days, earliest ----------------------------------------------------
+    def comfort(self) -> cp_model.LinearExpr:
+        """What chooses between plans equal otherwise (decision of the user, 27/12): the fewest
+        minutes of journeys, then days that start fuller and lighten gradually. An hour of a day
+        costs one more than the hour before it, twice (balance), and each minute waits its
+        days (earliest): one more hour on a day weighs as much as two days of waiting. In
+        1/24 of a minute-day, so that an hour later in the day counts too (as for a session of
+        an hour)."""
+        model = self.model
+        busy = self._busy()
+        gentle: list[cp_model.LinearExprT] = []
+        most = 0
+        for day, (d0, d1) in enumerate(self.days):
+            sessions: list[tuple[cp_model.LinearExprT, int]] = [
+                (b.effective, self.prefs.lengths(b.demand)[1]) for b in self.blocks if b.day == day
+            ]
+            for act in self.activities:
+                others = [k for k, d in enumerate(act.days) if d != day]
+                if len(others) == len(act.days):
+                    continue
+                on = model.new_bool_var("")
+                model.add_linear_expression_in_domain(
+                    act.index, cp_model.Domain.from_values(others)
+                ).only_enforce_if([act.present, ~on])
+                sessions.append((act.item.minutes * on, act.item.minutes))
+            if not sessions:
+                continue
+            held = sum(max(0, min(e, d1) - max(s, d0)) for s, e in busy)
+            load = cp_model.LinearExpr.sum([minutes for minutes, _ in sessions])
+            top = held + sum(high for _, high in sessions)
+            gentle.append(24 * day * load)
+            most += 24 * day * top
+            for hour in range(60, min(top, d1 - d0), 60):
+                over = model.new_int_var(0, top - hour, "")
+                model.add(over >= held + load - hour)
+                gentle.append(48 * over)
+                most += 48 * (top - hour)
+        waits: list[tuple[cp_model.IntVar, cp_model.LinearExprT]] = [
+            (b.present, b.start - self.days[b.day][0]) for b in self.blocks
+        ]
+        for act in self.activities:
+            in_day = [m.hour * 60 + m.minute for m in map(self._local, act.starts)]
+            waits.append((act.present, self._element(act.index, in_day, "")))
+        for present, minutes in waits:
+            wait = model.new_int_var(0, 25 * 60, "")
+            model.add(wait >= minutes).only_enforce_if(present)
+            gentle.append(wait)
+            most += 25 * 60
+        hurried = self._hurried()
+        gentle += [24 * 60 * literal for literal in hurried]
+        most += 24 * 60 * len(hurried)
+        return (most + 1) * self._journeys() + cp_model.LinearExpr.sum(gentle)
+
+    def _hurried(self) -> list[cp_model.IntVar]:
+        """What would begin, or be left for, while the user still reads the preview, which it
+        would make out of date before the agreement (``requests._out_of_date``): one literal
+        each, avoided like an hour put off by a day, never more than the other goals."""
+        model = self.model
+        soon = self.h_start + int(PLAN_PROPOSAL_VALIDITY.total_seconds() // 60)
+        found: list[cp_model.IntVar] = []
+        for block in self.blocks:
+            if self.days[block.day][0] <= soon:
+                hurried = model.new_bool_var("")
+                model.add(block.start > soon).only_enforce_if([block.present, ~hurried])
+                found.append(hurried)
+        begins: list[tuple[cp_model.IntVar, _Activity, list[int]]] = [
+            (act.present, act, act.starts) for act in self.activities
+        ]
+        for way in self.ways:
+            for owner, passages in way.parts:
+                if owner is not None:
+                    leaves = [
+                        self.clock.floor(p.spans[0].start) if p is not None and p.spans else 10**9
+                        for p in passages
+                    ]
+                    begins.append((way.choice, owner, leaves))
+        for taken, act, minutes in begins:
+            calm = [k for k, minute in enumerate(minutes) if minute > soon]
+            if len(calm) < len(minutes):
+                hurried = model.new_bool_var("")
+                model.add_linear_expression_in_domain(
+                    act.index, cp_model.Domain.from_values(calm)
+                ).only_enforce_if([taken, ~hurried])
+                found.append(hurried)
+        return found
+
+    def _journeys(self) -> cp_model.LinearExpr:
+        """The minutes of journeys of the circuit."""
+
+        def minutes(passage: Passage | None) -> int:
+            spans = () if passage is None else passage.spans
+            return sum(self.clock.ceil(s.end) - self.clock.floor(s.start) for s in spans)
+
+        total: list[cp_model.LinearExprT] = []
+        for way in self.ways:
+            for act, passages in way.parts:
+                lengths = [minutes(p) for p in passages]
+                if act is None or len(set(lengths)) == 1:
+                    total.append(lengths[0] * way.choice)
+                    continue
+                paid = self.model.new_int_var(0, max(lengths), "")
+                self.model.add(paid >= self._element(act.index, lengths, "")).only_enforce_if(
+                    way.choice
+                )
+                total.append(paid)
+        return cp_model.LinearExpr.sum(total)
+
     # -- warm start ---------------------------------------------------------------------------
     def warm_start(self) -> None:
         """Greedy hints: the located sessions first (``_travel_hints``), the families around
@@ -1734,15 +1845,89 @@ def objective_lower_bound(needs: list[tuple[int, int, int]]) -> int:
 
 
 class _StopAtBound(cp_model.CpSolverSolutionCallback):
-    def __init__(self, bound: int) -> None:
+    """Stops at a value no solution can beat, or ``patience`` seconds after the last better
+    solution (None: never)."""
+
+    def __init__(self, solver: cp_model.CpSolver, bound: int, patience: float | None) -> None:
         super().__init__()
-        self.bound = bound
+        self.solver, self.bound, self.patience = solver, bound, patience
         self.reached = False
+        self.timer: threading.Timer | None = None
+
+    def cancel(self) -> None:
+        if self.timer is not None:
+            self.timer.cancel()
 
     def on_solution_callback(self) -> None:
+        self.cancel()
+        if self.patience is not None:
+            self.timer = threading.Timer(self.patience, self.solver.stop_search)
+            self.timer.daemon = True
+            self.timer.start()
         if self.objective_value <= self.bound:
             self.reached = True
             self.stop_search()
+
+
+@dataclass(frozen=True, slots=True)
+class _Stage:
+    """What one goal gave: the solver's status, the value kept and its best proven bound."""
+
+    status: str
+    value: float | None = None
+    bound: float | None = None
+
+
+class _Search:
+    """Goals minimised one after the other in one model within one time limit: each starts from
+    the solution of the one before and never gives up what it reached."""
+
+    def __init__(self, model: cp_model.CpModel, until: float, workers: int) -> None:
+        self.model, self.until, self.workers = model, until, workers
+        self.best: cp_model.CpSolver | None = None
+        """The last solution found."""
+
+    def minimize(self, goal: cp_model.LinearExprT, lowest: int, *, last: bool = False) -> _Stage:
+        """``goal`` as low as the time allows: half of what is left; for the ``last``, all of it,
+        until nothing better comes for a while (``COMFORT_PATIENCE_SECONDS``);
+        ``lowest``: a value no solution can beat, enough to stop."""
+        model = self.model
+        value = None
+        # A goal made since has variables the last solution does not know.
+        if self.best is not None and len(self.best.response_proto.solution) == len(
+            model.proto.variables
+        ):
+            value = self.best.value(goal)
+            model.add(goal <= value)
+            if value <= lowest:
+                return _Stage("OPTIMAL_BY_BOUND", value, lowest)
+        solver = cp_model.CpSolver()
+        stopper = _StopAtBound(solver, lowest, COMFORT_PATIENCE_SECONDS if last else None)
+        left = max(0.0, self.until - perf_counter())
+        solver.parameters.max_time_in_seconds = left if last else left / 2
+        solver.parameters.num_workers = self.workers
+        # Measured on the circuit's element constraints: probing them took 4 s of a 5-s budget on
+        # a 4-day week; on two weeks with 18 activities, each presolve round about 6 s, one round
+        # finding a first solution 10 s earlier and a better plan.
+        solver.parameters.cp_model_probing_level = 0
+        solver.parameters.max_presolve_iterations = 1
+        model.minimize(goal)
+        try:
+            status = solver.solve(model, stopper)
+        finally:
+            stopper.cancel()
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            return _Stage(solver.status_name(status))
+        self.best = solver
+        model.add(goal <= round(solver.objective_value))
+        model.clear_hints()  # type: ignore[no-untyped-call]
+        for index, value in enumerate(solver.response_proto.solution):
+            model.add_hint(model.get_int_var_from_proto_index(index), value)
+        if stopper.reached and status == cp_model.FEASIBLE:
+            return _Stage("OPTIMAL_BY_BOUND", solver.objective_value, lowest)
+        return _Stage(
+            solver.status_name(status), solver.objective_value, solver.best_objective_bound
+        )
 
 
 def solve(
@@ -1752,35 +1937,32 @@ def solve(
     workers: int = 8,
     started: float | None = None,
 ) -> PlanResult:
-    """Plan the sessions of every demand together (one CP-SAT run). ``started``: the
-    ``time.perf_counter`` the time limit counts from (building the model included)."""
+    """Plan the sessions of every demand together, in one model (``_Search``): the work of the
+    nearest deadline first, then placing, the preferences and stability, then the fewest
+    journeys and gently lighter days (``_Builder.comfort``). The status, objective and bound are
+    those of the second. ``started``: the ``time.perf_counter`` the time limit counts from
+    (building the model included)."""
     builder = _Builder(problem)
     builder.build()
     builder.warm_start()
-    solver = cp_model.CpSolver()
-    limit = time_limit_seconds
-    if started is not None:
-        limit = max(0.0, time_limit_seconds - (perf_counter() - started))
-    solver.parameters.max_time_in_seconds = limit
-    solver.parameters.num_workers = workers
-    # Measured on the circuit's element constraints: probing them took 4 s of a 5-s budget on a
-    # 4-day week; on two weeks with 18 activities, each presolve round about 6 s, one round
-    # finding a first solution 10 s earlier and a better plan.
-    solver.parameters.cp_model_probing_level = 0
-    solver.parameters.max_presolve_iterations = 1
     prefs = problem.preferences
     families = [d for d in problem.demands if d.id in builder.to_plan]
-    stopper = _StopAtBound(
-        objective_lower_bound([(builder.to_plan[d.id], *prefs.lengths(d)) for d in families])
-    )
+    lowest = objective_lower_bound([(builder.to_plan[d.id], *prefs.lengths(d)) for d in families])
     before = perf_counter()
     prepared = None if started is None else before - started
-    status = solver.solve(builder.model, stopper)
+    search = _Search(builder.model, (started or before) + time_limit_seconds, workers)
+    # The nearest deadline first: each one in turn, what it leaves unplaced never given up to
+    # the next ones; one that is wholly placed already needs no calculation.
+    for missing in builder.shortfalls():
+        search.minimize(missing, 0)
+    main = search.minimize(builder.objective, lowest)
+    if search.best is not None:
+        search.minimize(builder.comfort(), 0, last=True)
     spent = perf_counter() - before
-    status_name = solver.status_name(status)
-    if stopper.reached and status == cp_model.FEASIBLE:
-        status_name = "OPTIMAL_BY_BOUND"
-    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+    solver = search.best
+    # Without an answer of its own, the solution of the deadlines stands.
+    status_name = "FEASIBLE" if solver is not None and main.value is None else main.status
+    if solver is None:
         return PlanResult(
             status=PlanStatus.NO_SOLUTION,
             sessions=list(problem.fixed),
@@ -1832,10 +2014,8 @@ def solve(
         unplanned_minutes=unplanned,
         deadline_misses=misses,
         solver_status=status_name,
-        objective=solver.objective_value,
-        bound=max(solver.best_objective_bound, stopper.bound)
-        if stopper.reached
-        else solver.best_objective_bound,
+        objective=main.value,
+        bound=main.bound,
         effort=found,
         prepared_seconds=prepared,
         solver_seconds=spent,

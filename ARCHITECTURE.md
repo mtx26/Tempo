@@ -61,8 +61,8 @@ dans le code est un défaut à corriger. Ces défauts sont connus et ouverts (§
 5. Tout ce qui tient est placé. Quand tout ne tient pas, l'échéance la plus proche passe
    d'abord ; ce qui ne tient pas est dit.
 6. Ensuite : tes souhaits ; ne pas bouger ce qui est publié ; la forme des séances (longues,
-   jamais minuscules si c'est évitable, une pause entre deux) ; des journées équilibrées ; le
-   moins de trajet ; au plus tôt.
+   jamais minuscules si c'est évitable, une pause entre deux) ; le moins de trajet ; des
+   journées plus pleines au début, qui s'allègent peu à peu.
 7. Quatorze jours sont détaillés ; le lointain avance à son rythme.
 8. Le plan est le meilleur trouvé dans le temps donné, le même pour la même demande ; il est
    recalculé quand quelque chose change ; sinon l'ancien reste, et c'est dit.
@@ -77,21 +77,16 @@ dans le code est un défaut à corriger. Ces défauts sont connus et ouverts (§
     Tempo n'appelle aucun modèle ; ta position ne vient que de ton téléphone et ne sort pas.
 15. La même règle vaut pour toutes les catégories et tous les chemins, sauf exception écrite ici.
 
-Décisions de l'utilisateur du 23/12 sur ce que « optimisé » veut dire (règles 5 et 6) :
-- semaine trop pleine : l'échéance la plus proche passe d'abord, quelle que soit la catégorie
-  (comportement livré : le plus de minutes placées, le travail daté d'abord à minutes égales) ;
-- avec de la marge : le travail est placé au plus tôt (comportement livré : aucun ordre
-  garanti) ;
-- une journée : à travail égal, des journées équilibrées plutôt qu'une pleine puis une vide, par
-  préférence et non par plafond (comportement livré : rien ne mesure la charge d'une journée) ;
-- les trajets : à choix égal, le créneau qui demande le moins de trajet (comportement livré : un
-  trajet ne pèse pas dans le choix).
+Décisions de l'utilisateur du 23/12 et du 27/12 (ordre choisi sur des plans mesurés, issue #60)
+sur ce que « optimisé » veut dire (règles 5 et 6 ; mécanisme au §8, « Ordre des buts ») :
+- semaine trop pleine : l'échéance la plus proche passe d'abord, quelle que soit la catégorie,
+  même si moins de minutes sont placées au total ;
+- à souhaits, stabilité et forme des séances égaux, le moins de trajet ;
+- puis un mélange de journées équilibrées et de « au plus tôt » : les journées commencent plus
+  pleines et s'allègent peu à peu, par préférence et non par plafond.
 
 **État de la charte.** Le comportement livré est celui des règles détaillées et des §4 à §11.
 Restent à faire, par les étapes du §13 :
-- règles 5 et 6 : les quatre décisions ci-dessus (issue #60) ; l'ordre entre journées
-  équilibrées, trajets et « au plus tôt » est proposé, à confirmer par l'utilisateur sur des
-  plans mesurés (§12) ;
 - règle 8 : une même demande peut encore donner plusieurs plans de même coût (issue #40), et un
   plan arrêté par le temps n'est pas dit (issue #60) ;
 - règles 10 et 11 : des avis restent ouverts après la disparition de leur sujet (issue #59), et
@@ -1817,16 +1812,28 @@ demande située, `BRIEF_SESSION_COST` pour les autres ; issue #47).
 **Poids unique** : aucune priorité réglable. Laisser une minute non planifiée coûte
 `UNPLANNED_PER_MINUTE` (5 000) pour tout ce que Tempo place, quelle que soit la catégorie
 (étude, tâche, entraînement, sortie) ; aucune catégorie n'est planifiée avant une autre (un
-seul modèle). Un seul départage (décision de l'utilisateur du 03/12) : une minute non placée
-du travail daté (étude ou tâche avec échéance ; pas la fin de fenêtre d'un entraînement ou
-d'une sortie) coûte `UNPLANNED_DUE_PER_MINUTE` (5 001). À créneau égal, le travail avec échéance passe avant le
-travail sans échéance, quel que soit l'ordre des données ; ce n'est pas une priorité
-réglable et les préférences ne changent pas. Le placement total reste dominant : deux plans
-qui laissent des totaux différents diffèrent d'au moins un pas de placement (15 min d'étude,
-ou le PGCD avec les durées des activités), et le départage ne compte qu'un point par minute
-avec échéance échangée. Tant que les minutes avec échéance du calcul restent sous 5 000 fois
-ce pas (toujours sur un horizon de 14 jours avec des durées multiples de 5 min), jamais une
-minute de plus n'est laissée non placée (`solver._Builder._dominance`).
+seul modèle). Ce poids ne décide qu'à échéances égales : l'ordre des échéances le précède.
+
+**Ordre des buts** (`solver._Search`, décisions de l'utilisateur du 23/12 et du 27/12). Un seul
+modèle, des buts atteints l'un après l'autre dans le même temps imparti ; chacun part de la
+solution du précédent et n'abandonne rien de ce qu'il a obtenu :
+1. le travail non placé de chaque échéance, la plus proche d'abord, sans échéance en dernier
+   (`_Builder.shortfalls`). L'échéance est la fin de l'activité, quelle que soit la catégorie :
+   la fin de fenêtre d'un entraînement ou d'une sortie compte comme celle d'une étude. Une
+   échéance déjà toute placée ne demande aucun calcul ;
+2. le placement, les préférences et la stabilité (tableau ci-dessous) ;
+3. les minutes de trajet, puis la pente douce (`_Builder.comfort`). Une heure de plus dans une
+   journée coûte plus que la précédente et chaque minute attend ses jours : une heure de plus
+   un même jour pèse autant que deux jours d'attente. La charge d'un jour compte tout ce qui y
+   est fixe ou placé. L'heure dans la journée compte aussi, pour 1/24 de jour. À ce rang
+   seulement, rien de nouveau ne commence, ni ne demande de partir, pendant la validité d'un
+   aperçu (`PLAN_PROPOSAL_VALIDITY`) quand autre chose est possible : il serait périmé avant
+   l'accord (`_Builder._hurried`).
+
+Chaque but reçoit la moitié du temps restant, le dernier tout le reste, mais il s'arrête après
+3 s sans mieux (`COMFORT_PATIENCE_SECONDS`) : une même demande peut s'arrêter avant le meilleur
+plan. Le statut, l'objectif et la borne de l'audit sont ceux du but 2.
+Un plan publié est gardé : le but 3 ne déplace rien que la stabilité retient.
 
 **Coefficients** (`const.py`, équilibre vérifié par `tests/test_scheduler.py`) :
 
@@ -2041,7 +2048,8 @@ l'architecture E, §13) :
   les préférences et de la stabilité. Plus de plafond de séances par activité et par jour.
 - Budget : `solver_seconds` compte depuis la construction du modèle ; la recherche des trajets,
   lente tant que le worker n'a pas leurs profils, ne lui prend rien (sinon les premiers calculs après un
-  nouveau lieu s'arrêtent tous sans réponse, issue #60) ; une seule résolution.
+  nouveau lieu s'arrêtent tous sans réponse, issue #60) ; il est partagé entre les buts (« Ordre
+  des buts »).
 - Trajets publiés : ceux que le modèle a réservés (`PlanResult.passages`, chaque `Passage`
   porte ses `TravelBlock`), jamais recalculés ; `route_outings` ne fait que les ancrer et en
   tirer problèmes et questions. Le validateur indépendant décide en dernier : un plan qu'il
@@ -2656,7 +2664,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 | B07 Règles | Vérifié | Une seule sorte de règle d'horaire, la condition (voulue ou évitée, stricte ou pondérée, pour tout, une catégorie ou une activité, plages de jours, de période et d'heures ; la nuit en est une) ; datée : ses jours seulement ; ordre du coach en conditions ; lumière du jour des entraînements dehors (`test_conditions.py`, `test_decisions.py`, `test_scheduler.py`). |
 | B08 Lieux | Vérifié | GPS frais, périmé, imprécis ; lieu prévu sans altérer le GPS ; origine inconnue ⇒ question ; base qui change dans la journée (`test_engine.py`) ; lieu utilisé jamais supprimé, alias conservés ; bâtiments publics chargés par le schéma `0037` (`test_persistence.py`) ; zones de Home Assistant liées aux lieux (`test_zones.py`, `test_transport_location.py`, `homeassistant/tests/test_zones.py`). |
 | B09 Transport | Vérifié (région de test) | MOTIS v2.11.4 : `test_motis_live.py` (départ, arrivée, plage, absence de candidat, accès par offsets), `test_motis_belgium_live.py` (identifiant du géocodeur), `test_itinerary.py`, `test_access.py`. **Écart** : sur le graphe national de production, 3 tests de `test_motis_live.py` échouent, car écrits pour la région de test de Bruxelles (passage du 21/12). Ces tests demandent un MOTIS réel et sont ignorés sans lui. |
-| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT (un seul poids par minute non placée, départage du travail daté) ; règle du retour (`const.HOME_STAY`, `engine._back_to`) ; base atteinte avant d'être en vigueur tenue jusqu'au changement, chaîne et modèle (`engine._late`, `solver._held`) ; aller, retour et lieu de départ de chaque activité, cours compris (`test_travel_fields.py`) ; changement de résidence à l'heure donnée pour ce jour, sinon après le dernier cours, à 12 h sans cours ; retard toléré par engagement, au seul choix du trajet publié ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`, `test_chain_fuzz.py`). |
+| B10 Planning mixte | Vérifié | Un seul modèle CP-SAT (un seul poids par minute non placée, l'échéance la plus proche d'abord) ; règle du retour (`const.HOME_STAY`, `engine._back_to`) ; base atteinte avant d'être en vigueur tenue jusqu'au changement, chaîne et modèle (`engine._late`, `solver._held`) ; aller, retour et lieu de départ de chaque activité, cours compris (`test_travel_fields.py`) ; changement de résidence à l'heure donnée pour ce jour, sinon après le dernier cours, à 12 h sans cours ; retard toléré par engagement, au seul choix du trajet publié ; validateur indépendant sur le plan final (`test_engine.py`, `test_decisions.py`, `test_chain_fuzz.py`). |
 | B11 Stabilité | Vérifié | Recalcul identique sans changement ; un engagement nouveau ne déplace que l'élément touché ; coût de déplacement décroissant avec la distance, le jour même compris ; élément du jour replacé sans accord, commencé ou tenu à une heure donnée gardé (`test_scheduler.py`, `test_decisions.py::test_today_items_move_freely_unless_started_or_given_a_time`). **Limite** : une même entrée peut donner plusieurs plans de même coût (#40, ouverte). |
 | B12 Conflits | Vérifié | Manque de temps, reliquat, échéance manquée avec capacité chiffrée (nouvelle échéance simulée par Lia) ; question bloquant seulement l'élément concerné ; panne MOTIS : plan publié inchangé, panne notifiée, nouvel essai après 15 min (`const.REPLAN_RETRY_AFTER`, `test_worker.py`) ; conflits de toutes catégories notifiés, et fermés quand le calcul ne les relève plus (`planning/service.py:1292`, `test_planning_service.py`, `test_review_gaps.py`). |
 | B13 Validation | Vérifié | Proposition périmée rejetée ; replanifications concurrentes sérialisées. Une décision se prend en premier (#44) : refusée après une lecture du tour ou après la première réponse du modèle (`lia/answer`) (`test_mcp_lia.py::test_a_decision_comes_before_anything_the_model_reads`) ; tout outil de Claude autre que `propose_changes` après son aperçu le périme (`test_mcp.py::test_a_read_after_claude_s_preview_makes_it_lapse`). **Écarts** (§4) : ce que le modèle lit avant de décider échappe à la garde (données de la demande en attente données avec le message ; chez Claude, lectures avant l'aperçu ou par un autre service de la passerelle MCP de la maison) ; tous les fils de Claude n'en font qu'un, donc une lecture dans une autre conversation Claude périme aussi l'aperçu. |
@@ -2892,31 +2900,29 @@ comportement livré est celui décrit.
    le trajet sur lequel est l'utilisateur est exclu (`planning/engine.py:867-871`). Voulu ?
 5. **Heure donnée (#43).** Les quatre conséquences listées plus haut (« Planification »)
    sont-elles voulues ?
-6. **Ordre des préférences nouvelles.** Journées équilibrées, puis le moins de trajet, puis au
-   plus tôt (§2, règle 6) : ordre proposé sans décision, à confirmer sur des plans mesurés.
-7. **Décisions prises sans consigne, encore en vigueur** : une résidence où l'utilisateur ne
+6. **Décisions prises sans consigne, encore en vigueur** : une résidence où l'utilisateur ne
    peut pas rester 1 h 30 avant le changement suivant est passée, et un lieu prévu en vigueur
    n'est jamais passé, même pour 30 min (§7) ; un engagement tenu à la base même compte son
    début comme départ (§7) ; dans un véhicule hors du trajet prévu, l'arrêt où est le téléphone
    tient lieu d'arrêt de montée (§10) ; la question de présence n'est posée qu'une fois par
    cours (§10) ; le seuil de 2 km de « Tu as quitté <lieu> » (§10). À confirmer ou à changer.
-8. **Changement de résidence à minuit (#21).** Exactement à minuit, après un retour signalé,
+7. **Changement de résidence à minuit (#21).** Exactement à minuit, après un retour signalé,
    il n'a pas de trajet de bascule : faut-il le traiter ?
-9. **Tolérance de retard.** Elle ne s'applique qu'à un engagement plus long que deux fois la
+8. **Tolérance de retard.** Elle ne s'applique qu'à un engagement plus long que deux fois la
    tolérance (`planning/engine.py:322`, règle du code seul) : à confirmer.
-10. **« Un plan n'est jamais invalide ».** Règle posée par une revue : une donnée impossible à
+9. **« Un plan n'est jamais invalide ».** Règle posée par une revue : une donnée impossible à
     honorer donne un plan partiel signalé, et `invalid` signale toujours un défaut de Tempo
     (le fuzz la vérifie). L'écrire au §8 comme règle du produit ?
-11. **Question de lieu d'un cours et statut du plan.** Elle vient de la synchronisation, pas du
+10. **Question de lieu d'un cours et statut du plan.** Elle vient de la synchronisation, pas du
     planificateur : un plan sans autre attente peut-il être dit `complete` pendant qu'elle est
     ouverte ? (Comportement actuel à vérifier ; le §8 dit « aucune question en attente ».)
-12. **Recherches.** L'origine est résolue avant la destination (une origine introuvable répond
+11. **Recherches.** L'origine est résolue avant la destination (une origine introuvable répond
     avant toute erreur de la destination), et un refus de MOTIS pendant `find_address` répond
     `refused` avec sa cause : décidés par l'agent, à écrire au §7 ?
-13. **Reste plus court que la séance minimale demandée.** Ni placé ni signalé (décision du
+12. **Reste plus court que la séance minimale demandée.** Ni placé ni signalé (décision du
     03/12) ; la charte du 23/12 dit que rien n'est perdu en silence (règle 10) : le dire, ou
     garder ce silence comme exception écrite.
-14. **Webhooks sortants** pour les services connectés (suite évoquée le 01/12, jamais faite) :
+13. **Webhooks sortants** pour les services connectés (suite évoquée le 01/12, jamais faite) :
     à garder comme écart, ou à abandonner ?
 
 L'histoire des changements est dans Git, les notes de version et les issues : cette section est
@@ -3010,11 +3016,11 @@ mesures et prototypes de conception sont conservés hors dépôt.
   - Une seule résolution, sans réparation : un plan que le validateur refuse n'est pas publié
     et le plan publié reste (§8). Le validateur reste indépendant.
 - **Objectif.**
-  - Un objectif pondéré unique : la hiérarchie lexicographique a été mesurée moins bonne à
-    budget égal.
+  - Un objectif pondéré pour le placement, les préférences et la stabilité. Depuis le 27/12, les
+    échéances le précèdent et le confort le suit (§8, « Ordre des buts ») : un seul objectif pour
+    tout n'améliorait rien une fois sur deux avec les cours, dans le même temps (issue #60).
   - Placement à 5 000 par minute pour tout ce que Tempo place (poids unique, §8), dominance
-    des préférences vérifiée à la construction du modèle. Pour une semaine trop pleine, un
-    second étage s'y ajoute à l'étape 5 de la refonte par les règles générales (plus bas).
+    des préférences vérifiée à la construction du modèle.
   - Plus de plafond quotidien implicite par tâche ; la tolérance n'entre pas dans le modèle :
     elle ne sert qu'au choix du trajet publié (§7).
   - Budgets initiaux : 30 s dans le worker, au plus 20 s en conversation, ajustés sur mesure.
@@ -3195,19 +3201,12 @@ général possible, couvrir les cas particuliers par un mécanisme général, sa
 
 **Charte et décisions sur « optimisé ».** Les quinze règles générales de Tempo et les quatre
 décisions de l'utilisateur du 23/12 sur ce que « optimisé » veut dire (règles 5 et 6) sont
-énoncées au §2, « Règles générales », et nulle part ailleurs. L'ordre des trois préférences
-nouvelles entre elles (journées équilibrées, puis trajets, puis au plus tôt) y est proposé sans
-décision de l'utilisateur : à confirmer sur des plans mesurés (§12).
+énoncées au §2, « Règles générales », et nulle part ailleurs ; leur ordre a été choisi par
+l'utilisateur le 27/12 sur des plans mesurés (issue #60).
 
 **Conséquences connues.**
-- « Au plus tôt » et « le moins de trajet » sont des coûts qui ne valent jamais zéro : l'arrêt du
-  solveur à sa borne (`_StopAtBound`) ne joue plus tel quel. La forme retenue (terme dans
-  l'objectif, seconde résolution, borne recalculée) se choisit par la mesure, avec le temps de
-  calcul.
-- « L'échéance la plus proche d'abord » demande un second étage au-dessus du poids unique d'une
-  minute non placée (décision du 03/12, remplacée pour ce cas).
-- « Le même plan pour la même demande » est la réponse attendue à l'issue #40 : « au plus tôt »
-  départage les plans de même coût ; le déterminisme de la recherche reste à mesurer.
+- « Le même plan pour la même demande » reste ouvert (issue #40) : aucun ordre mesuré ne le donne
+  sur deux semaines chargées.
 - La spécification est séparée de son journal (issue #11) : la charte ouvre le §2.
 
 **Ce qui est gardé.** Un seul modèle de planification, trajets compris ; la condition comme seul
@@ -3224,8 +3223,7 @@ PostgreSQL, Home Assistant.
 4. Avis et rappels : un avis se ferme quand son sujet disparaît ; rien n'est perdu en silence
    (issue #59).
 5. Planification : une formule de stabilité, les blocs bornés à l'horizon, tout manque dit, un
-   plan arrêté par le temps dit (issue #60) ; puis les quatre décisions du §2, mesurées au
-   banc avant d'être livrées.
+   plan arrêté par le temps dit (issue #60). Les décisions du §2 sur « optimisé » : faites.
 6. Retrait du flux iCal hérité (issue #62 ; c'est l'étape 4 du plan des agendas, plus haut).
 7. Départ : un trajet suivi a un seul état et une seule notification (issue #61), à juger sur
    de vrais matins avant toute réécriture.

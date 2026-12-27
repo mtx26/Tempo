@@ -15,9 +15,8 @@ from tempo.db.models import ActivityRow, PlanItemRow
 from tempo.planning.service import replan
 from tempo.planning.views import schedule_items, summary
 from tests.integration.test_operations import ctx, err, ok
-from tests.integration.test_planning_service import NOW, TZ, at, seed
+from tests.integration.test_planning_service import NOW, TZ, seed
 from tests.test_engine import FakeRouting
-from tests.test_scheduler import study, training
 
 
 def goal(session: Session) -> ActivityRow:
@@ -172,8 +171,3 @@ def test_a_series_is_cancelled_as_an_occurrence_is(session: Session) -> None:
         select(PlanItemRow.state).where(PlanItemRow.activity_id.in_([r.id for r in rows]))
     )
     assert set(states) == {"cancelled"}
-
-
-def test_the_deadline_tie_break_is_for_dated_work() -> None:
-    assert study("m", "Maths", 60, at(10, 18), work=True).due
-    assert not training().due  # a training's window end is not a deadline

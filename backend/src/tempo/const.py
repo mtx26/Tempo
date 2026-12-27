@@ -106,16 +106,15 @@ WORKER_SOLVER_SECONDS = 30.0
 """Time limit of a calculation by the worker (initial value, adjusted on measurement)."""
 CONVERSATION_SOLVER_SECONDS = 20.0
 """Time limit of a calculation asked in the conversation (``plan_now``, simulation)."""
+COMFORT_PATIENCE_SECONDS = 3.0
+"""The last goal of a calculation (journeys, gently lighter days) stops when nothing better comes
+for this long: measured on 27/12, what comes later moves a few minutes, and someone waits."""
 
 # Objective weights. Leaving work unplanned dominates every preference an item can accumulate
 # (tests/test_scheduler.py), so a preference never makes something unplanned.
 UNPLANNED_PER_MINUTE = 5_000
 """Per minute of work or activity left unplanned: one weight for everything Tempo places,
 whatever its category."""
-UNPLANNED_DUE_PER_MINUTE = UNPLANNED_PER_MINUTE + 1
-"""Per minute of work with a deadline left unplanned (decision of the user, 03/12): with one
-slot for two, the work due takes it, whatever the order of the data. A tie-break only: it never
-leaves more minutes unplanned overall (``solver._Builder._dominance``)."""
 PREFERRED_WEIGHT = 15_000
 """Default weight of a soft condition (``slot.weight``, modifiable per condition): a session
 it concerns pays it when outside the condition (wanted) or inside it (avoided)."""

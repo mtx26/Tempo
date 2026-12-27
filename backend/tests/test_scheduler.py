@@ -72,7 +72,7 @@ def study(
         90,
         not_before or at(7, 0),
         target,
-        **{"allowed": STUDY_WINDOWS, "work": True, **kw},
+        **{"allowed": STUDY_WINDOWS, **kw},
     )
 
 
@@ -175,10 +175,10 @@ def test_study_splits_across_disjoint_windows_without_crossing_gap() -> None:
 def test_blocks_are_90_minutes_with_a_shared_remainder() -> None:
     """C21: sessions of the maximum length (90) preferred, 30-90 minutes when necessary. The
     rest of 30 is not left as a session shorter than half the longest: it is shared with the
-    session before it (issue #47; 30 + 90 + 90 before)."""
+    session before it (issue #47; 30 + 90 + 90 before), the days as even as they can be."""
     result = run(problem(demands=[study("a", "maths", 210, at(13, 23, 59))]))
     lengths = sorted(int(b.duration.total_seconds() // 60) for b in blocks(result))
-    assert lengths == [45, 75, 90]
+    assert lengths == [60, 60, 90]
 
 
 def test_work_that_only_fits_small_gaps_takes_one_session_a_gap() -> None:
@@ -329,8 +329,8 @@ def test_task_without_deadline_has_no_artificial_deadline() -> None:
 @pytest.mark.parametrize("order", [1, -1], ids=["due-first", "due-last"])
 def test_work_with_a_deadline_takes_the_only_slot_first(order: int) -> None:
     """C24, decision of the user (03/12): one slot (9:00-10:30) for two tasks of 90 minutes,
-    one due that day, one without deadline: the work due takes it (a tie-break of the unplaced
-    weight, ``UNPLANNED_DUE_PER_MINUTE``), whatever the order of the demands."""
+    one due that day, one without deadline: the work due takes it, whatever the order of the
+    demands."""
     demands = [study("due", "maths", 90, at(7, 23)), study("free", "lecture", 90, None)]
     p = problem(availability=[Interval(at(7, 9), at(7, 10, 30))], demands=demands[::order])
     result = run(p)
@@ -340,15 +340,58 @@ def test_work_with_a_deadline_takes_the_only_slot_first(order: int) -> None:
 
 @pytest.mark.parametrize("order", [1, -1], ids=["due-first", "due-last"])
 def test_a_task_session_with_a_deadline_takes_the_only_slot_first(order: int) -> None:
-    """The same tie-break for work of one block (``Demand.due``: a deadline): one hour for
+    """The same for an activity of one block: one hour for
     two, the one without deadline allowed only then too."""
     hour = (Interval(at(8, 9), at(8, 10)),)
     sessions = [
-        training("due", earliest_start=at(8, 9), latest_end=at(8, 10), work=True),
+        training("due", earliest_start=at(8, 9), latest_end=at(8, 10)),
         training("free", earliest_start=at(8, 9), latest_end=None, allowed=hour),
     ]
     result = run(problem(activities=sessions[::order]))
     assert [a.demand for a in placed(result)] == ["due"] and result.unplaced == ["free"]
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["near-first", "near-last"])
+def test_the_nearest_deadline_passes_first_even_when_less_is_placed(order: int) -> None:
+    """Decision of the user (23/12, #60): one slot of two hours, 90 minutes due that day or
+    120 due the next: the nearest deadline takes it, whatever the category and though fewer
+    minutes are placed."""
+    slot = (Interval(at(8, 9), at(8, 11)),)
+    sessions = [
+        training(
+            "near",
+            duration=timedelta(minutes=90),
+            training=True,
+            latest_end=at(8, 23),
+            allowed=slot,
+        ),
+        training("far", duration=timedelta(minutes=120), latest_end=at(9, 23), allowed=slot),
+    ]
+    result = run(problem(activities=sessions[::order]))
+    assert [a.demand for a in placed(result)] == ["near"] and result.unplaced == ["far"]
+
+
+def test_days_start_fuller_and_lighten_gradually() -> None:
+    """Decision of the user (27/12, #60): neither all at once nor evenly until the eve. Twelve
+    hours, six days of up to eight: two hours a day would be even, two days full the earliest."""
+    demands = [study(i, i, 180, at(13, 0)) for i in ("a", "b", "c", "d")]
+    days = tuple(Interval(at(d, 8), at(d, 18)) for d in range(7, 13))
+    result = run(problem(availability=list(days), demands=demands))
+    load = [sum(b.minutes for b in blocks(result) if b.start.day == d) for d in range(7, 13)]
+    assert sum(load) == 720 and max(load) <= 300
+    assert load == sorted(load, reverse=True) and load[-1] == 0
+
+
+def test_nothing_begins_while_its_preview_is_read_unless_it_must() -> None:
+    """The earliest never means at once: a session begun before the user agrees makes the
+    preview out of date (15 minutes). The only slot there is stays taken."""
+    now = problem().horizon.start
+    hours = (Interval(now, now + timedelta(hours=4)),)
+    later = run(problem(demands=[study("a", "a", 60, at(13, 0), allowed=hours)]))
+    assert timedelta(minutes=15) < blocks(later)[0].start - now <= timedelta(minutes=30)
+    only = (Interval(now, now + timedelta(hours=1)),)
+    must = run(problem(demands=[study("a", "a", 60, at(13, 0), allowed=only)]))
+    assert blocks(must)[0].start == now
 
 
 def test_fixed_blocks_are_kept_and_count_toward_the_work() -> None:
