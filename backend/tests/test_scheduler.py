@@ -382,6 +382,45 @@ def test_many_deadlines_too_much_work_still_fill_the_time() -> None:
     assert sum(b.minutes for b in blocks(result)) >= 3000 and result.objective is not None
 
 
+@pytest.mark.parametrize("others", [18, 62], ids=["20", "64"])
+def test_the_nearest_deadline_passes_first_among_many(others: int) -> None:
+    """The order stays strict however many deadlines there are: 30 minutes due first against
+    240 due next in one slot, beside other deadlines already met."""
+    slot = (Interval(at(7, 8), at(7, 12)),)
+    near = training(
+        "near",
+        duration=timedelta(minutes=30),
+        earliest_start=at(7, 0),
+        latest_end=at(7, 22),
+        allowed=slot,
+    )
+    far = replace(near, id="far", minutes=240, low=240, high=240, end=at(7, 23))
+    met = [
+        training(
+            f"m{k}",
+            duration=timedelta(minutes=15),
+            latest_end=at(8 + k // 15, 8 + k % 15),
+            allowed=(Interval(at(8 + k // 15, 7 + k % 15), at(8 + k // 15, 8 + k % 15)),),
+        )
+        for k in range(others)
+    ]
+    assert run(problem(activities=[near, far, *met])).unplaced == ["far"]
+
+
+def test_what_can_never_be_placed_moves_nothing_of_a_published_plan() -> None:
+    """The first goal's plan stays when no deadline can be served better: planned again
+    unchanged, every session keeps its time."""
+    taken = Interval(at(8, 9), at(8, 10))
+    never = training("never", duration=timedelta(minutes=90), allowed=(taken,))
+    demands = [study(i, i, 240, at(12, 0)) for i in ("a", "b")]
+    first = run(problem(demands=demands, activities=[never]))
+    assert first.unplaced == ["never"]
+    again = run(problem(demands=demands, activities=[never], previous_blocks=blocks(first)))
+    assert {(b.demand, b.start) for b in blocks(again)} == {
+        (b.demand, b.start) for b in blocks(first)
+    }
+
+
 def test_days_start_fuller_and_lighten_gradually() -> None:
     """Decision of the user (27/12, #60): neither all at once nor evenly until the eve. Twelve
     hours, six days of up to eight: two hours a day would be even, two days full the earliest."""

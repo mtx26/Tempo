@@ -1815,13 +1815,13 @@ demande située, `BRIEF_SESSION_COST` pour les autres ; issue #47).
 seul modèle). Ce poids ne décide qu'à échéances égales : l'ordre des échéances le précède.
 
 **Ordre des buts** (`solver.solve`, décisions de l'utilisateur du 23/12 et du 27/12). Un seul
-modèle, des buts atteints l'un après l'autre dans le même temps imparti ; chacun part de la
-solution du précédent et n'abandonne rien de ce qu'il a obtenu :
+modèle, des buts atteints l'un après l'autre dans le même temps imparti, chacun depuis la
+solution du précédent :
 1. le placement, les préférences et la stabilité (tableau ci-dessous), depuis le plan publié ;
 2. seulement s'il manque du travail : ce qui manque va aux échéances les plus lointaines, puis
-   au travail sans échéance (`_Builder.shortfalls`), et le but 1 est repris sans revenir dessus.
-   Une minute d'une échéance vaut autant de minutes de la suivante que le calcul exact le
-   permet (des dizaines avec sept échéances, des milliers avec quatre). L'échéance est la fin
+   au travail sans échéance (`solver._nearest_first`), et le but 1 est repris sans revenir
+   dessus. L'ordre est strict : une minute d'une échéance passe avant tout le travail des
+   suivantes. Si aucune échéance n'est mieux servie, le plan du but 1 reste. L'échéance est la fin
    de l'activité, quelle que soit la catégorie : la fin de fenêtre d'un entraînement ou d'une
    sortie compte comme celle d'une étude ;
 3. les minutes de trajet, puis la pente douce (`_Builder.comfort`). Une heure de plus dans une
@@ -1835,9 +1835,12 @@ sans décision de l'utilisateur :
 - au même rang, rien de nouveau ne commence, ni ne demande de partir, pendant la validité d'un
   aperçu (`PLAN_PROPOSAL_VALIDITY`) quand autre chose est possible : il serait périmé avant
   l'accord (`_Builder._hurried`) ;
-- dès qu'il a une solution, un but s'arrête à la moitié du temps restant ; le dernier a tout le
-  reste et s'arrête après 5 s sans mieux (`GOAL_PATIENCE_SECONDS`). Une même demande peut donc
-  s'arrêter avant le meilleur plan.
+- un but s'arrête à la moitié du temps restant, sauf s'il n'a encore aucune solution : il garde
+  alors tout le temps, trop court pour un autre but ; le dernier a tout le reste. Les échéances
+  et le but 3 s'arrêtent aussi après 5 s sans mieux (`GOAL_PATIENCE_SECONDS`). Une même demande
+  peut donc s'arrêter avant le meilleur plan ;
+- la recherche par échéance part d'un placement serré, sans les pauses, que le but 1 remet
+  ensuite où il peut.
 
 L'audit porte l'objectif du but 1 dans le plan obtenu et sa meilleure borne ; le statut n'est
 optimal que si les échéances le sont aussi.
