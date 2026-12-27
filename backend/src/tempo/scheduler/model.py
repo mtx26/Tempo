@@ -57,8 +57,6 @@ class Demand:
     after: tuple[str, ...] = ()
     previous: tuple[Interval, ...] = ()
     located: bool = False
-    work: bool = False
-    """Its work is logged (study, a task): with a deadline, it passes first (``due``)."""
     training: bool = False
     """A flexible training: never on the local day of another (``solver._add_training_days``)."""
 
@@ -72,11 +70,6 @@ class Demand:
     def block(self) -> bool:
         """One block of all its minutes (not split)."""
         return self.low == self.high == self.minutes
-
-    @property
-    def due(self) -> bool:
-        """Work with a deadline: left unplaced, it weighs ``UNPLANNED_DUE_PER_MINUTE``."""
-        return self.work and self.end is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -440,7 +433,7 @@ class PlanResult:
     prepared_seconds: float | None = None
     """From the start of planning to the solve (routing tables included)."""
     solver_seconds: float | None = None
-    """CP-SAT's own wall time."""
+    """The wall time of the searches, all goals included."""
 
     @property
     def measures(self) -> dict[str, Any]:

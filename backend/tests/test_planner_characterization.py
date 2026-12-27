@@ -577,21 +577,56 @@ def _brittle_problem() -> PlanningInput:
 BRITTLE_TRAINS = Timetable([at(8, 7, 5), at(8, 9, 15), at(8, 12, 30)])  # 12:30: way home
 
 
-def test_a_calculation_takes_one_resolution(
-    solves: list[int],
-) -> None:
-    plan(
-        data(commitments=[lecture(8, 10, 12)], demands=[study("a", "a", 120, at(10, 23, 59))]),
-        FakeRouting(),
+def test_a_calculation_whose_work_all_fits_takes_two_resolutions(solves: list[int]) -> None:
+    """The first goal, then the comfort (``solver.solve``): the deadlines need none."""
+    demands = [study(i, i, 60, at(d, 23, 59)) for i, d in (("a", 8), ("b", 9), ("c", 10))]
+    plan(data(commitments=[lecture(8, 10, 12)], demands=demands), FakeRouting())
+    assert len(solves) == 2
+
+
+def test_a_busy_published_plan_replanned_without_change_stays_as_it_is() -> None:
+    """The published plan is where every calculation starts from (#65): the goals after the
+    first one (#60) never move what stability holds."""
+    hours = tuple(Interval(at(d, 8), at(d, 21)) for d in range(7, 12))
+    outings = [
+        ActivityRequest(
+            name,
+            name,
+            timedelta(minutes=60),
+            at(7, 8),
+            at(11, 21),
+            place=place,
+            training=training,
+            allowed=hours,
+        )
+        for name, place, training in (
+            ("club", CLUB, True),
+            ("run", None, True),
+            ("friend", FRIEND, False),
+        )
+    ]
+    given = data(
+        commitments=[lecture(d, a, b) for d, a, b in ((7, 10, 12), (8, 9, 12), (10, 8, 10))],
+        activities=outings,
+        demands=[study("a", "a", 240, at(9, 8)), study("b", "b", 180, at(11, 8))],
+        availability=[Interval(at(d, 8), at(d, 18)) for d in range(7, 12)],
+        horizon_end=at(11, 23, 59),
+        solver_seconds=120,  # proven long before: the model alone took 29 s on a slow runner
     )
-    assert len(solves) == 1
 
+    def sessions(outcome: PlanningOutcome) -> dict[str, list[Interval]]:
+        assert outcome.result is not None and outcome.status is OutcomeStatus.COMPLETE
+        found: dict[str, list[Interval]] = {}
+        for s in outcome.result.sessions:
+            found.setdefault(s.demand, []).append(Interval(s.start, s.end))
+        return found
 
-def test_a_calculation_needing_real_journeys_takes_one_resolution(
-    solves: list[int],
-) -> None:
-    plan(_brittle_problem(), BRITTLE_TRAINS)
-    assert len(solves) == 1
+    published = sessions(plan(given, FakeRouting()))
+    again = replace(
+        given,
+        activities=[replace(r, previous=tuple(published[r.activity_id])) for r in given.activities],
+    )
+    assert sessions(plan(again, FakeRouting())) == published
 
 
 def test_a_session_with_a_feasible_slot_and_real_journeys_is_placed() -> None:

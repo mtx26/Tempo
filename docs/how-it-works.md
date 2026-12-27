@@ -70,11 +70,14 @@ known places to `/v1/zones` and the events of the ticked calendars to `/v1/calen
   appointments never move. Study, tasks, training and outings are flexible. A personal event is
   fixed or flexible, all-day or multi-day, recurring with exceptions, with or without a place.
 - **Deadlines.** Nothing is scheduled after a deadline without your approval. Work is split
-  into sessions of up to 120 minutes by default, spread regularly until the deadline. When work
+  into sessions of up to 120 minutes by default, spread regularly until the deadline. When a week
+  is too full, the nearest deadline passes first, whatever the category. When work
   does not fit, Lia proposes a new deadline and simulates it; it applies only if you agree. You
   report the minutes actually worked.
 - **Scheduling conditions.** One kind of rule: wanted or avoided, strict or weighted, for
   everything, a category or one activity, permanent or temporary.
+- **Comfort.** Between plans that are equal otherwise, Tempo takes the fewest minutes of travel,
+  then days that start fuller and lighten gradually.
 - **Stability.** Replanning preserves the existing schedule. A global reorganisation happens
   only on explicit request. Fixed and started items never move, and a time given holds its
   activity by a strict condition; anything else can move, including today.

@@ -1502,7 +1502,6 @@ def _demand(data: PlanningInput, request: ActivityRequest, outings: Outings) -> 
         after=request.after,
         previous=request.previous,
         located=request.located,
-        work=request.work,
         training=request.training,
     )
 

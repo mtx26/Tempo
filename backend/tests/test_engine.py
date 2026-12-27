@@ -1150,7 +1150,7 @@ def test_an_activity_the_morning_after_a_planned_location_follows_its_return() -
         at(9, 6),
         at(9, 8, 30),
         place=CLUB,
-        allowed=(Interval(at(9, 6), at(9, 8, 30)),),
+        allowed=(Interval(at(9, 6), at(9, 7)),),
     )
     outcome = plan(
         data(
