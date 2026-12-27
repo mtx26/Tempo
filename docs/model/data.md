@@ -32,6 +32,7 @@ classDiagram
     source_ref: str? #123;unique with source#125;
     series_id: uuid? #123;FK#125;
     occurrence_key: str? #123;unique with series_id#125;
+    part_of: uuid? #123;FK activity#125;
     travel_to, travel_back, all_day, busy, indoor: bool
     late_allowed: bool?
     user_modified: bool
@@ -127,6 +128,7 @@ classDiagram
   }
   recurrence_series "0..1" -- "0..*" activity : occurrences, SET NULL
   activity "0..1" *-- "0..*" plan_item : sessions
+  activity "0..1" *-- "0..*" activity : sessions at a time (part_of)
   activity "1" *-- "0..*" work_log
   activity "1" *-- "0..1" class_attendance
   activity "0..1" *-- "0..*" slot : scope

@@ -168,18 +168,25 @@ def _states(row: ChangeRow) -> Iterable[dict[str, Any]]:
 def _elements(session: Session, rows: Iterable[ChangeRow]) -> set[str]:
     """The elements these rows belong to: an activity with its conditions, attendance, sessions
     and work; a series with every occurrence it has now, those the worker added since included. A
-    reminder of an activity, or the order after it, depends only on its being there: it shares an
-    element (``there:``) with what adds or removes it, not with its other changes."""
+    reminder of an activity, a session set at a time of it, or the order after it, depends only on
+    its being there: it shares an element (``there:``) with what adds or removes it, not with its
+    other changes. A session set at a time depends on the deadline of its task too (``end:``)."""
     found: set[str] = set()
     series: set[str] = set()
     for row in rows:
         if row.table_name == "activity" and None in (row.before, row.after):
             found |= {f"there:{state['id']}" for state in _states(row)}
+        elif row.table_name == "activity" and (row.before or {}).get("latest_end_at") != (
+            row.after or {}
+        ).get("latest_end_at"):
+            found |= {f"end:{state['id']}" for state in _states(row)}
         for state in _states(row):
             own = state.get("activity_id") if row.table_name in OF_ACTIVITY else None
             found.add(str(own or state[KEYS.get(row.table_name, "id")]))
             if row.table_name == "recurrence_series":
                 series.add(state["id"])
+            elif row.table_name == "activity" and state.get("part_of"):
+                found |= {f"there:{state['part_of']}", f"end:{state['part_of']}"}
             elif row.table_name == "reminder" and state["target_id"]:
                 found.add(f"there:{state['target_id']}")
             elif row.table_name == "slot":
@@ -259,12 +266,25 @@ def _put_back(session: Session, rows: list[ChangeRow], now: datetime) -> None:
         key = (row.table_name, str(state[KEYS.get(row.table_name, "id")]))
         first.setdefault(key, row.before)
         last[key] = row.after
-    keys = sorted(first, key=lambda key: ORDER.index(key[0]))
-    # Created: removed, a row before those it refers to; a series once the occurrences it took
-    # are back in theirs.
+    # A session set at a time refers to its task, in the same table.
+    keys = sorted(
+        first,
+        key=lambda key: (
+            ORDER.index(key[0]),
+            bool((first[key] or last[key] or {}).get("part_of")),
+        ),
+    )
+    # Created: removed, a row before those it refers to; a series or a task once the activities
+    # it took are back as they were.
+    took = {
+        str((last[key] or {}).get("part_of"))
+        for key in keys
+        if key[0] == "activity" and first[key] is not None
+    }
     created = [k for k in reversed(keys) if first[k] is None and last[k] is not None]
+    late = [k for k in created if k[0] == "recurrence_series" or k[1] in took]
     for table, value in created:
-        if table != "recurrence_series":
+        if (table, value) not in late:
             _remove(session, table, value)
     session.flush()
     for table, value in keys:
@@ -277,14 +297,16 @@ def _put_back(session: Session, rows: list[ChangeRow], now: datetime) -> None:
             _write(session, table, before, insert=True)
             continue
         changed = {k: v for k, v in before.items() if after.get(k) != v}
+        if table == "activity" and "part_of" in changed:
+            # The worker closes a session of a task once missed, never an activity of its own.
+            changed["status"] = before["status"]
         if table == "plan_item" and _moved(session, value, after):
             changed = {k: v for k, v in changed.items() if k not in ("start_at", "end_at")}
         if changed:
             _write(session, table, changed, insert=False, value=value)
     session.expire_all()
-    for table, value in created:
-        if table == "recurrence_series":
-            _remove(session, table, value)
+    for table, value in late:
+        _remove(session, table, value)
     session.flush()
     for table, value in keys:
         if table == "recurrence_series" and first[table, value] is not None:

@@ -213,6 +213,7 @@ def schedule_items(
                 **travel_out(act),
                 "late_allowed": act.late_allowed,
                 "series_id": None if act.series_id is None else str(act.series_id),
+                **({} if act.part_of is None else {"part_of": str(act.part_of)}),
                 **({} if stated is None else {"attendance": attendance_out(stated, tz)}),
             }
         )
@@ -384,6 +385,7 @@ def summary(session: Session, now: datetime, tz: ZoneInfo) -> dict[str, Any]:
             select(ActivityRow).where(
                 ActivityRow.kind.in_(WORK_CATEGORIES),
                 ActivityRow.status == "active",
+                ActivityRow.part_of.is_(None),  # counted in its task
                 ActivityRow.current(now),
             )
         )

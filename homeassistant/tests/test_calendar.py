@@ -432,6 +432,23 @@ async def test_a_study_session_deleted_is_avoided_there_never_given_up(
     assert len(calls(aioclient_mock, "post", "/v1/changes")) == 1  # one line of the history
 
 
+async def test_a_session_set_at_a_time_is_changed_and_removed_alone(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
+) -> None:
+    """Issue #90: its length is its own, and removed, its work takes its minutes back."""
+    planning = await _form(hass, aioclient_mock, {**STUDY, "part_of": "work-1"})
+    longer = _saved(STUDY, dtend=datetime(2026, 11, 23, 16, tzinfo=TZ))
+    await planning.async_update_event(STUDY_UID, longer)
+    await planning.async_delete_event(STUDY_UID)
+    assert _sent(aioclient_mock) == [
+        (
+            "update_event",
+            {"activity_id": "task-1", "scope": "occurrence", "duration_minutes": 180},
+        ),
+        ("cancel_event", {"activity_id": "task-1", "scope": "occurrence"}),
+    ]
+
+
 async def test_a_study_title_is_its_subject(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, init_integration: MockConfigEntry
 ) -> None:

@@ -49,7 +49,8 @@ The result's `outcome` is one of:
 ## delete_event
 
 Takes `source` and `external_id`. Deletes the item and its sessions; the `after` order of the
-service's other items no longer refers to it. An unknown or already deleted item returns
+service's other items no longer refers to it. [Protected](#protected-items), or given a session at
+a time by the user, it is kept. An unknown or already deleted item returns
 `outcome: "absent"`, without an error.
 
 ## list_activities
