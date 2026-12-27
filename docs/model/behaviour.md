@@ -500,8 +500,8 @@ this order; each records its outcome in `job_run`, and a failing job never stops
 
 1. `series`: recurring series expanded, every 30 min.
 2. `refresh_travel`: native itineraries of nearby trips (with MOTIS only).
-3. `replan` ([D10](#d10--replanning)): when requested, for the first plan, or when older than 6 h; 15 min after a failed attempt.
-4. `reminders`: due reminders notified.
+3. `reminders`: due reminders notified.
+4. `replan` ([D10](#d10--replanning)): when requested, for the first plan, or when older than 6 h; 15 min after a failed attempt.
 5. `departure_check`, every 2 min ([D22](#d22--departure-check)).
 6. `retention` and `conversation_retention`: once a day from 04:00.
 7. `travel_profiles`: day profiles of the timetable served, last (with MOTIS only).

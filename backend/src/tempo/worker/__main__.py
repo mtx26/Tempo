@@ -80,10 +80,11 @@ def tick(
             "refresh_travel",
             lambda: refresh_travel(sessions, routing.refresh_itinerary, now),
         )
+    # Before the re-plan, which closes what ended during an outage, its reminders with it.
+    run_job(sessions, "reminders", lambda: reminders_job(sessions, now, tz))
     run_job(
         sessions, "replan", lambda: replan_job(sessions, routing, now, tz), records_success=True
     )
-    run_job(sessions, "reminders", lambda: reminders_job(sessions, now, tz))
     if due_departure:
         vehicles = routing.vehicles if isinstance(routing, MotisClient) else None
         run_job(

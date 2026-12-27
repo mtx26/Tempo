@@ -1313,6 +1313,92 @@ def test_a_reminder_missed_for_days_is_sent_late_once(session: Session) -> None:
     ]
 
 
+def _fixed(session: Session, start: str) -> str:
+    made = ok(
+        session,
+        "create_event",
+        title="Médecin",
+        scheduling="fixed",
+        start=start,
+        duration_minutes=30,
+        travel_to=False,
+        travel_back=False,
+    )
+    return str(made["activity"]["id"])
+
+
+def _last_success(session: Session, when: datetime) -> None:
+    from tempo.db.models import JobRunRow
+
+    session.merge(JobRunRow(name="reminders", last_success_at=when))
+    session.flush()
+
+
+def test_a_reminder_sent_then_missed_at_its_new_time_is_sent_late(session: Session) -> None:
+    """#59: sent, its activity moved, then an outage until just after the new start."""
+    from tempo.worker.jobs import reminders_job
+
+    seed(session)
+    made = _fixed(session, "2026-12-08T15:00")
+    ok(session, "create_reminder", message="Carte", target_id=made, offset_minutes=30)
+    sessions: Any = lambda: _Borrowed(session)  # noqa: E731
+    assert reminders_job(sessions, at(8, 14, 30), TZ) == 1
+    ok(session, "update_event", activity_id=made, start="2026-12-09T15:00")
+    _last_success(session, at(9, 14))
+    assert reminders_job(sessions, at(9, 15, 5), TZ) == 1
+
+
+def test_what_nobody_missed_is_not_announced_late(session: Session) -> None:
+    """#59: an activity corrected to a past time, a recurring reminder dated before it was
+    created."""
+    from tempo.worker.jobs import reminders_job
+
+    seed(session)
+    made = _fixed(session, "2026-12-09T15:00")
+    ok(session, "create_reminder", message="Carte", target_id=made, offset_minutes=30)
+    ok(session, "create_reminder", message="Eau", at="2026-12-01T09:00", rrule="FREQ=DAILY")
+    row = session.get(ActivityRow, uuid.UUID(made))
+    assert row is not None
+    row.earliest_start_at, row.latest_end_at = at(8, 9), at(8, 9, 30)
+    _last_success(session, at(8, 11, 59))
+    sessions: Any = lambda: _Borrowed(session)  # noqa: E731
+    assert reminders_job(sessions, at(8, 12), TZ) == 0
+
+
+def test_a_reminder_is_sent_before_each_session(session: Session) -> None:
+    """#59: a session of yesterday still planned hides neither the next one nor its reminder;
+    created since, the reminder says nothing of yesterday's."""
+    from tempo.worker.jobs import reminders_job
+
+    seed(session)
+    made = ok(
+        session,
+        "create_event",
+        title="Rangement",
+        scheduling="flexible",
+        duration_minutes=60,
+        window_start="2026-12-06T08:00",
+        window_end="2026-12-12T20:00",
+        travel_to=False,
+        travel_back=False,
+    )["activity"]["id"]
+    row = session.get(ActivityRow, uuid.UUID(made))
+    assert row is not None
+    row.sessions = [
+        PlanItemRow(
+            kind="session", state="planned", start_at=start, end_at=start + timedelta(hours=1)
+        )
+        for start in (at(6, 10), at(8, 10), at(9, 10))
+    ]
+    session.flush()
+    ok(session, "create_reminder", message="Sacs", target_id=made, offset_minutes=30)
+    sessions: Any = lambda: _Borrowed(session)  # noqa: E731
+    assert reminders_job(sessions, at(7, 12), TZ) == 0
+    assert reminders_job(sessions, at(8, 9, 30), TZ) == 1
+    _last_success(session, at(8, 9, 30))
+    assert reminders_job(sessions, at(9, 10, 5), TZ) == 1
+
+
 @pytest.mark.parametrize("closed", [True, False], ids=["closed", "begun"])
 def test_a_reminder_that_could_never_be_sent_is_refused(session: Session, closed: bool) -> None:
     """#59: before an activity closed or already begun, as at a time already past."""

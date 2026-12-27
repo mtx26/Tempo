@@ -372,11 +372,13 @@ def retention_job(sessions: Sessions, now: datetime) -> dict[str, int]:
 
 
 def _reminder_due(
-    session: Session, row: ReminderRow, now: datetime, tz: ZoneInfo, since: datetime, told: bool
+    session: Session, row: ReminderRow, now: datetime, tz: ZoneInfo, since: datetime
 ) -> list[datetime]:
-    """Due instants of ``row`` until ``now`` (several for a recurrence, from ``since``), however
-    late: nothing is dropped in silence (#59). A target already begun is only said when nothing
-    was (``told``): one moved once begun is not said again."""
+    """Due instants of ``row`` until ``now``. However late, those missed (after ``since``: the
+    last success of the job, the creation of the reminder) are said, nothing is dropped in
+    silence (#59); not those of an activity moved into the past or begun before the reminder.
+    Before a flexible activity, each session still planned. Cancels the reminder when its target
+    is gone."""
     if row.target_type == "time":
         if row.remind_at is None:
             return []
@@ -385,23 +387,19 @@ def _reminder_due(
         return recurrence_starts(
             row.rrule, row.remind_at, tz, since, now + timedelta(microseconds=1)
         )
-    start = _reminder_target_start(session, row)
-    if start is None:
-        return []
-    due = start - timedelta(minutes=row.offset_minutes)
-    if now >= start + REMINDER_GRACE:
-        row.status = "done"  # the target is long past: nothing left to follow
-    return [due] if due <= now and not (told and now >= start + timedelta(minutes=1)) else []
-
-
-def _reminder_target_start(session: Session, row: ReminderRow) -> datetime | None:
-    """Current start of the target activity (a class too); cancels the reminder when its
-    target is gone."""
     act = session.get(ActivityRow, uuid.UUID(row.target_id))
     if act is None or act.status in ("cancelled", "done", "missed"):
         row.status = "cancelled"
-        return None
-    return act.start_at
+        return []
+    last = act.latest_end_at
+    if act.scheduling == "fixed":
+        starts = [act.earliest_start_at]
+    else:
+        starts = [s.start_at for s in act.sessions if s.state == "planned"]
+    if last is not None and now >= last + REMINDER_GRACE:
+        row.status = "done"  # the target is long past: nothing left to follow
+    before = timedelta(minutes=row.offset_minutes)
+    return [s - before for s in starts if s - before <= now and (now < s or s - before > since)]
 
 
 def reminders_job(sessions: Sessions, now: datetime, tz: ZoneInfo) -> int:
@@ -411,8 +409,9 @@ def reminders_job(sessions: Sessions, now: datetime, tz: ZoneInfo) -> int:
     fired = 0
     with sessions() as session:
         run = session.get(JobRunRow, "reminders")
-        last = now if run is None or run.last_success_at is None else run.last_success_at
-        since = min(now, last) - REMINDER_GRACE
+        success = None if run is None else run.last_success_at
+        # The success is recorded after the round, whose instant is a little earlier.
+        last = None if success is None else min(now, success) - LATE_REMINDER
         for row in session.scalars(select(ReminderRow).where(ReminderRow.status == "active")):
             prefix = f"user_reminder:{row.id}:"
             told = set(
@@ -422,8 +421,9 @@ def reminders_job(sessions: Sessions, now: datetime, tz: ZoneInfo) -> int:
                     )
                 )
             )
+            since = row.created_at if last is None else max(row.created_at, last)
             try:
-                due_times = _reminder_due(session, row, now, tz, since, bool(told))
+                due_times = _reminder_due(session, row, now, tz, since)
             except DomainError as exc:
                 logger.warning("could not expand reminder %s: %s", row.id, exc)
                 continue

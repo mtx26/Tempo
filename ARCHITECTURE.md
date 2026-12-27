@@ -2262,7 +2262,9 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   déplacement déplace le rappel, une annulation l'annule). Identité = rappel + instant dû :
   pas de doublon après redémarrage ; un rappel manqué pendant une panne part au redémarrage,
   quel que soit le retard, marqué « en retard, prévu le … » au-delà de 5 min ; chaque échéance
-  manquée d'un rappel récurrent aussi (issue #59 : rien n'est abandonné en silence). Un rappel
+  manquée d'un rappel récurrent, et chaque séance prévue d'une activité, aussi (issue #59 :
+  rien n'est abandonné en silence). Est manquée l'échéance qui tombe après le dernier passage
+  réussi du worker et après la création du rappel. Un rappel
   avant une activité close, passée ou déjà commencée est refusé, comme une heure passée.
 - Seuils de présence et de notification, regroupés dans `const.py` : une position du
   téléphone est fiable si elle a moins de 10 min et une précision de 200 m au plus, seuls

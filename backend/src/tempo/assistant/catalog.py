@@ -3383,7 +3383,12 @@ def create_reminder(ctx: OpContext, body: ReminderIn) -> dict[str, Any]:
 
     if (body.at is None) == (body.target_id is None):
         raise OpError("indiquez soit une heure, soit une activité cible")
-    row = ReminderRow(id=ctx.new_id(), message=body.message, offset_minutes=body.offset_minutes)
+    row = ReminderRow(
+        id=ctx.new_id(),
+        message=body.message,
+        offset_minutes=body.offset_minutes,
+        created_at=ctx.now,
+    )
     if body.at is not None:
         row.target_type, row.remind_at = "time", _local(body.at, ctx.tz)
         if body.rrule:
@@ -3400,8 +3405,7 @@ def create_reminder(ctx: OpContext, body: ReminderIn) -> dict[str, Any]:
             raise OpError("activité introuvable")
         if target.status not in ACTIVE_STATES:
             raise OpError(f"« {target.title} » est close : aucun rappel ne partirait")
-        coming = [s.start_at for s in target.sessions if s.state == "planned"]
-        if target.start_at is not None and max([target.start_at, *coming]) <= ctx.now:
+        if target.scheduling == "fixed" and target.earliest_start_at <= ctx.now:
             raise OpError(f"« {target.title} » a déjà commencé : aucun rappel ne partirait")
         if target.latest_end_at is not None and target.latest_end_at <= ctx.now:
             raise OpError(f"« {target.title} » est passée : aucun rappel ne partirait")
