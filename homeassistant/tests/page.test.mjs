@@ -187,3 +187,36 @@ test("a preview is corrected or applied", async () => {
   assert.deepEqual(sent.find((message) => message.type === "tempo/confirm"), { type: "tempo/confirm", proposal_id: "p" });
   assert.equal(page._view, "plan");
 });
+
+test("a session of a work is added, changed and removed at a time", async () => {
+  const session = {
+    ...ACTIVITY, id: "s", kind: "study", title: "Annales", scheduling: "flexible", part_of: "w", place_id: "campus",
+  };
+  const work = {
+    ...ACTIVITY, id: "w", kind: "study", title: "Chimie", scheduling: "flexible", duration_minutes: 600,
+    window_end: at(240), fixed_sessions: [session],
+  };
+  const item = { ...APPOINTMENT, type: "study", activity_id: "s", part_of: "w", fixed: false, state: "planned", title: "Annales" };
+  const { page, all, sent, drawn } = await open({
+    get_schedule: { items: [item] }, list_activities: { activities: [work] },
+  });
+  await page._do_open("0");
+  assert.match(drawn(), /Session of « Chimie »/);
+  assert.doesNotMatch(drawn(), /data-a="avoid"/);
+  page._do_part();
+  assert.doesNotMatch(drawn(), /data-a="mode"|name="by"/);
+  page._form.minutes = 90;
+  assert.deepEqual(page._change(), { name: "update_event", arguments: { activity_id: "s", duration_minutes: 90 } });
+  page._do_setAt();
+  Object.assign(page._form, { title: "Révision", day: "2099-01-02", time: "09:00" });
+  assert.deepEqual(page._refusals(), {});
+  const { name, arguments: args } = page._change();
+  assert.equal(name, "create_event");
+  assert.deepEqual(args, {
+    part_of: "w", title: "Révision", place_id: "", scheduling: "fixed", start: "2099-01-02T09:00", duration_minutes: 120,
+  });
+  all["tempo/submit"] = { status: "completed", change_id: "c", text: "Fait." };
+  page._do_takeOut();
+  await settled();
+  assert.deepEqual(sent.find((message) => message.type === "tempo/submit").arguments, { activity_id: "s" });
+});

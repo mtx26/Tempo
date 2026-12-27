@@ -61,7 +61,7 @@ from tempo.db.store import (
     trip_conditions,
 )
 from tempo.domain.models import Range
-from tempo.domain.ops import close, given_at, logged, remaining
+from tempo.domain.ops import close, given_at, logged, remaining, set_minutes
 from tempo.planning.engine import (
     ActivityRequest,
     Commitment,
@@ -514,6 +514,7 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
         )
     ).all()
     done = logged(session, [act.id for act in rows])
+    at_a_time = set_minutes(session, [act.id for act in rows])
     for act in rows:
         if not act.blocks_time():
             continue  # informative all-day event: shown, blocks nothing
@@ -562,8 +563,10 @@ def build_input(session: Session, now: datetime, tz: ZoneInfo) -> LoadedInput:
                         ref=f"block:{item.id}",
                     )
                 )
-        minutes = (remaining(act, done) or 0) - sum(
-            int((s.end_at - s.start_at).total_seconds() // 60) for s in held
+        minutes = (
+            (remaining(act, done) or 0)
+            - sum(int((s.end_at - s.start_at).total_seconds() // 60) for s in held)
+            - at_a_time.get(act.id, 0)
         )
         if minutes <= 0 and (journeys or not held):
             continue  # nothing left to place, and no session kept as it is without journeys
@@ -902,11 +905,12 @@ def _publish_notices(session: Session, notices: list[dict[str, Any]], now: datet
             row.acknowledged_at = row.acknowledged_at or now
 
 
-def mark_missed_blocks(session: Session, now: datetime) -> int:
+def mark_missed_blocks(session: Session, now: datetime, tz: ZoneInfo) -> int:
     """Past sessions of open work (``const.WORK_CATEGORIES``) never reported done become
     ``missed``; their work is planned again, without a notification (user's request of 10/12:
-    the reminder of the new session says it). Cancelled sessions and sessions of closed
-    activities are never reported as missed."""
+    the reminder of the new session says it). One set at a time is then closed, placed or not:
+    its task places its minutes again. Cancelled sessions and sessions of closed activities are
+    never reported as missed."""
     rows = session.scalars(
         select(PlanItemRow)
         .join(ActivityRow, PlanItemRow.activity_id == ActivityRow.id)
@@ -920,6 +924,18 @@ def mark_missed_blocks(session: Session, now: datetime) -> int:
     ).all()
     for row in rows:
         row.state = "missed"
+    timed = (
+        select(ActivityRow, ConditionRow.ranges)
+        .join(ConditionRow, ConditionRow.activity_id == ActivityRow.id)
+        .where(
+            ActivityRow.part_of.is_not(None),
+            ActivityRow.status == "active",
+            ConditionRow.source == "time",
+        )
+    )
+    for part, ranges in session.execute(timed).all():
+        if Range.model_validate(ranges[0]).over(now, tz):
+            close(session, part, "missed")
     return len(rows)
 
 
@@ -1265,7 +1281,7 @@ def calculate(
     ``RoutingUnavailableError``, nothing computed (the published plan stays until MOTIS answers
     again)."""
     routing_with_access = access_routing(session, routing)
-    missed = mark_missed_blocks(session, now)
+    missed = mark_missed_blocks(session, now, tz)
     close_periods(session, now)
     loaded = build_input(session, now, tz)
     if mode == "global":

@@ -7,6 +7,9 @@ One implementation per business rule (no duplicate logic between HTTP routes and
   rest is its duration less that sum (``remaining``); reaching its duration closes it;
 - closing an activity (done or cancelled): every remaining planned session is cancelled;
   history (done sessions, work log) is kept;
+- a session set at a time (``ActivityRow.part_of``) is an activity of one block that counts in
+  the work of its task: open, its minutes are not placed elsewhere (``set_minutes``); done, they
+  are logged on the task; missed or removed, they are the task's to place again;
 - deleting an activity (``delete_activity``, the only way): the order ranges {after: id} that
   point to it go too;
 - recurrence: RRULE series (python-dateutil) materialised as activity rows on a bounded
@@ -82,6 +85,25 @@ def remaining(row: ActivityRow, done: Mapping[uuid.UUID, int]) -> int | None:
     return max(0, row.duration_minutes - done.get(row.id, 0))
 
 
+def set_minutes(session: Session, ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """The minutes of the open sessions set at a time of each of these tasks (absent: none):
+    work already placed, taken off what the planner places."""
+    query = (
+        select(ActivityRow.part_of, func.sum(ActivityRow.duration_minutes))
+        .where(ActivityRow.part_of.in_(list(ids)), ActivityRow.status == "active")
+        .group_by(ActivityRow.part_of)
+    )
+    return {task: int(minutes or 0) for task, minutes in session.execute(query) if task is not None}
+
+
+def open_parts(session: Session, row: ActivityRow) -> list[ActivityRow]:
+    """The open sessions set at a time of a task."""
+    query = select(ActivityRow).where(
+        ActivityRow.part_of == row.id, ActivityRow.status.in_(ACTIVE_STATES)
+    )
+    return list(session.scalars(query))
+
+
 def record_work(
     session: Session,
     row: ActivityRow,
@@ -123,14 +145,16 @@ def record_work(
 
 def close(session: Session, row: ActivityRow, status: str) -> int:
     """The activity is done or cancelled: every remaining planned session is cancelled,
-    never reported as missed, and its reminders with them. Returns the number of sessions."""
+    never reported as missed, and its reminders with them; so are its sessions set at a time.
+    Returns the number of sessions."""
     row.status = status
+    parts = sum(close(session, part, "cancelled") for part in open_parts(session, row))
     if status != "partial":
         _cancel_reminders(session, row)
     planned = [s for s in row.sessions if s.state == "planned"]
     for planned_session in planned:
         planned_session.state = "cancelled"
-    return len(planned)
+    return len(planned) + parts
 
 
 def _cancel_reminders(session: Session, row: ActivityRow) -> None:
@@ -146,9 +170,18 @@ def _cancel_reminders(session: Session, row: ActivityRow) -> None:
     )
 
 
-def complete_block(session: Session, block: PlanItemRow, now: datetime, minutes: int | None) -> int:
+def complete_block(
+    session: Session,
+    block: PlanItemRow,
+    now: datetime,
+    minutes: int | None,
+    *,
+    key: str | None = None,
+    note: str = "",
+) -> int:
     """A session of a work activity reported done (fully, or the ``minutes`` the user says,
-    more than its length included): logged once per session."""
+    more than its length included): logged once per session (``key``: of the request), on its
+    task when it was set at a time."""
     length = int((block.end_at - block.start_at).total_seconds() // 60)
     if minutes is not None and minutes <= 0:
         raise DomainError("durée invalide : au moins 1 min pour cette séance")
@@ -157,13 +190,20 @@ def complete_block(session: Session, block: PlanItemRow, now: datetime, minutes:
     if row is None:
         raise DomainError("activité introuvable")
     block.state = "done" if worked >= length else "partial"
-    record_work(session, row, worked, now=now, block_id=block.id, key=f"block:{block.id}")
+    if row.part_of is not None:
+        close(session, row, block.state)
+        row = session.get_one(ActivityRow, row.part_of)
+    key = key or f"block:{block.id}"
+    record_work(session, row, worked, now=now, block_id=block.id, key=key, note=note)
     return worked
 
 
 def delete_activity(session: Session, row: ActivityRow) -> None:
     """Delete an activity (the only way): the order ranges {after: id} of the other
-    conditions that point to it go too, a condition left without range with them."""
+    conditions that point to it go too, a condition left without range with them; so do its
+    sessions set at a time."""
+    for part in session.scalars(select(ActivityRow).where(ActivityRow.part_of == row.id)):
+        delete_activity(session, part)
     ref = {"after": str(row.id)}
     for condition in session.scalars(
         select(ConditionRow).where(ConditionRow.ranges.contains([ref]))

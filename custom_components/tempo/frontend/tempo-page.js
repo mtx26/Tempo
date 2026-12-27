@@ -21,6 +21,8 @@ const TEXTS = {
     sessionOf: "Session of a work of", until: "to finish by",
     avoid: "Not at that time", avoidWhy: "Already begun: it can no longer be moved elsewhere.",
     whole: "Change the whole work", drop: "Give up this work",
+    ofWork: "Session of", setAt: "Add a session at a given time",
+    change: "Change this session", takeOut: "Remove this session",
     imported: "Comes from an imported calendar: change it there.",
     raceWhy: "A race is not changed here.", closed: "Already", over: "Already over.",
     needTitle: "Give a title.", needLength: "Give a length.", needTime: "Give a day and a time.",
@@ -54,6 +56,8 @@ const TEXTS = {
     sessionOf: "Séance d'un travail de", until: "à finir pour",
     avoid: "Pas à ce moment-là", avoidWhy: "Déjà commencée : elle ne peut plus être déplacée.",
     whole: "Modifier tout le travail", drop: "Abandonner ce travail",
+    ofWork: "Séance de", setAt: "Ajouter une séance à une heure précise",
+    change: "Modifier cette séance", takeOut: "Retirer cette séance",
     imported: "Vient d'un agenda importé : c'est là qu'il se modifie.",
     raceWhy: "Une course ne se modifie pas ici.", closed: "Déjà", over: "Déjà passé.",
     needTitle: "Donne un titre.", needLength: "Donne une durée.",
@@ -270,6 +274,7 @@ class TempoPage extends HTMLElement {
   _loose() {
     const t = this._t;
     return this._open
+      .flatMap((activity) => [activity, ...(activity.fixed_sessions || [])])
       .filter((activity) => activity.scheduling === "flexible")
       .filter((activity) => activity.unplanned_minutes || activity.duration_minutes == null)
       .map((activity) => [
@@ -348,14 +353,14 @@ class TempoPage extends HTMLElement {
   _change() {
     const form = this._form;
     const { was } = form;
-    const work = WORK.includes(form.kind);
+    const work = WORK.includes(form.kind) && !form.partOf;
     const edit = Boolean(form.activity);
     const args = {};
     const put = (name, value, before) => {
       if (!edit || value !== before) args[name] = value;
     };
     if (form.title.trim() || edit) put("title", form.title.trim(), was?.title);
-    if (edit || form.place) put("place_id", form.place, was?.place);
+    if (edit || form.place || form.partOf) put("place_id", form.place, was?.place);
     if (work) {
       put("duration_minutes", form.minutes, was?.minutes);
       if (form.by) put("deadline", form.by, was?.by);
@@ -372,6 +377,7 @@ class TempoPage extends HTMLElement {
       }
       put("duration_minutes", form.minutes, was?.minutes);
     }
+    if (!edit && form.partOf) return { name: "create_event", arguments: { part_of: form.partOf, ...args } };
     if (!edit) return { name: "create_event", arguments: { kind: form.kind, ...args } };
     if (!Object.keys(args).length) return null;
     return { name: "update_event", arguments: { activity_id: form.activity.id, ...args } };
@@ -391,7 +397,7 @@ class TempoPage extends HTMLElement {
     if (!form.title.trim() && (form.kind !== "study" || form.activity)) why.title = t.needTitle;
     if (form.allDay) return why;
     if (!(form.minutes > 0)) why.minutes = t.needLength;
-    if (WORK.includes(form.kind)) {
+    if (WORK.includes(form.kind) && !form.partOf) {
       if (form.by && form.by < today && form.by !== was?.by) why.by = t.pastDay;
       else if (form.by >= today && short) why.by = t.tooShort;
       return why;
@@ -480,7 +486,10 @@ class TempoPage extends HTMLElement {
     let found = null;
     try {
       const { activities } = await this._read("list_activities", { start: item.start, end: item.end, kind: item.type });
-      found = activities.find((activity) => activity.id === item.activity_id);
+      const id = item.part_of || item.activity_id;
+      found = activities.find((activity) => activity.id === id);
+      this._part = found?.fixed_sessions?.find((session) => session.id === item.activity_id);
+      if (item.part_of && !this._part) found = null;
     } catch (error) {
       this._busy = false;
       this._failed(error);
@@ -500,11 +509,28 @@ class TempoPage extends HTMLElement {
 
   _do_loose(id) {
     this._item = null;
-    this._edit(this._open.find((activity) => activity.id === id));
+    const all = this._open.flatMap((activity) => [activity, ...(activity.fixed_sessions || [])]);
+    this._edit(all.find((activity) => activity.id === id));
   }
 
   _do_whole() {
     this._edit(this._activity);
+  }
+
+  _do_part() {
+    this._edit(this._part);
+  }
+
+  _do_takeOut() {
+    this._cancel(this._part.id, "session");
+  }
+
+  // A session of the work shown, at a day and time of the user's.
+  _do_setAt() {
+    this._do_add();
+    const { id, kind, title, place_id } = this._activity;
+    Object.assign(this._form, { partOf: id, kind, title, place: place_id || "", minutes: 120 });
+    this._show("form");
   }
 
   _edit(activity) {
@@ -512,7 +538,7 @@ class TempoPage extends HTMLElement {
     const was = {
       title: activity.title,
       place: activity.place_id || "",
-      mode: activity.scheduling,
+      mode: activity.part_of ? "fixed" : activity.scheduling,
       day: start.slice(0, 10),
       time: start.slice(11),
       minutes: activity.duration_minutes,
@@ -520,7 +546,7 @@ class TempoPage extends HTMLElement {
     };
     this._error = "";
     this._say = null;
-    this._form = { ...was, was, activity, kind: activity.kind, allDay: activity.all_day };
+    this._form = { ...was, was, activity, kind: activity.kind, partOf: activity.part_of, allDay: activity.all_day };
     this._show("form");
   }
 
@@ -747,8 +773,12 @@ class TempoPage extends HTMLElement {
     const able = this._info.journeys ? "" : "disabled";
     const by = activity.window_end ? `, ${t.until} ${esc(this._dayName(this._lastDay(activity.window_end)))}` : "";
     const total = activity.duration_minutes ? this._long(activity.duration_minutes) : t.noLength;
-    return `<div class="card stack">${this._heading(this._item)}<p>${t.sessionOf} ${total}${by}.</p>${this._alert()}
-      ${this._button("avoid", "", t.avoid, "main", begun ? "disabled" : able)}${begun ? `<p class="why">${t.avoidWhy}</p>` : ""}
+    const what = this._part ? `${t.ofWork} « ${esc(activity.title)} »` : `${t.sessionOf} ${total}`;
+    const own = this._part
+      ? `${this._button("part", "", t.change, "main")}${this._button("takeOut", "", t.takeOut, "", able)}`
+      : `${this._button("avoid", "", t.avoid, "main", begun ? "disabled" : able)}${begun ? `<p class="why">${t.avoidWhy}</p>` : ""}`;
+    return `<div class="card stack">${this._heading(this._item)}<p>${what}${by}.</p>${this._alert()}
+      ${own}${this._button("setAt", "", t.setAt, "", able)}
       ${this._button("whole", "", t.whole)}${this._button("drop", "", t.drop, "danger", able)}
       <div class="act">${this._button("back", "", t.close, "flat")}</div></div>`;
   }
@@ -756,7 +786,7 @@ class TempoPage extends HTMLElement {
   _draw_form() {
     const t = this._t;
     const form = this._form;
-    const work = WORK.includes(form.kind);
+    const work = WORK.includes(form.kind) && !form.partOf;
     const why = (name) => `<p class="why" data-why="${name}" role="status"></p>`;
     const chips = (list) => list.map((m) => this._choice("minutes", m, this._long(m), form.minutes === m)).join("");
     const length = (legend, list, name, label, value, step) =>
@@ -767,7 +797,8 @@ class TempoPage extends HTMLElement {
     if (work) {
       time = length(t.total, TOTALS, "hours", t.hours, form.minutes ? form.minutes / 60 : "", "any") + by(t.deadline);
     } else if (!form.allDay) {
-      time = `<fieldset><legend>${t.when}</legend><div class="row">${this._choice("mode", "fixed", t.atTime, fixed)}${this._choice("mode", "flexible", t.tempo, !fixed)}</div></fieldset>
+      const modes = `<div class="row">${this._choice("mode", "fixed", t.atTime, fixed)}${this._choice("mode", "flexible", t.tempo, !fixed)}</div>`;
+      time = `${form.partOf ? "" : `<fieldset><legend>${t.when}</legend>${modes}</fieldset>`}
         ${fixed ? `<div><div class="two"><label>${t.day}<input type="date" name="day" value="${esc(form.day)}"></label><label>${t.start}<input type="time" name="time" value="${esc(form.time)}"></label></div>${why("start")}</div>` : by(t.latest)}
         ${length(t.length, LENGTHS, "minutes", t.minutes, form.minutes || "", 5)}`;
     }
@@ -775,12 +806,12 @@ class TempoPage extends HTMLElement {
     if (!places.some((place) => place.id === form.place)) places.push({ id: form.place, name: form.place });
     const kinds = KINDS.map((kind) => this._choice("kind", kind, t[kind], kind === form.kind)).join("");
     return `<form class="card" novalidate><h2>${form.activity ? t.edit : t.add}</h2>
-      ${form.activity ? (form.activity.series_id ? `<p class="soft">${t.occurrence}</p>` : "") : `<div class="row">${kinds}</div>`}
-      <label>${form.kind === "study" ? t.subject : t.title}<input name="title" autocomplete="off" maxlength="300" value="${esc(form.title)}">${why("title")}</label>
+      ${form.activity ? (form.activity.series_id ? `<p class="soft">${t.occurrence}</p>` : "") : form.partOf ? "" : `<div class="row">${kinds}</div>`}
+      <label>${form.kind === "study" && !form.partOf ? t.subject : t.title}<input name="title" autocomplete="off" maxlength="300" value="${esc(form.title)}">${why("title")}</label>
       ${time}
       <label>${t.place}<select name="place">${places.map((p) => `<option value="${esc(p.id)}" ${p.id === form.place ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
       ${this._alert()}
-      <div class="act">${form.activity ? this._button("remove", "", WORK.includes(form.kind) ? t.drop : t.remove, "danger", this._info.journeys ? "" : "disabled") : ""}
+      <div class="act">${form.activity ? this._button("remove", "", work ? t.drop : form.partOf ? t.takeOut : t.remove, "danger", this._info.journeys ? "" : "disabled") : ""}
       ${this._button("back", "", t.cancel, "flat")}${this._button("save", "", t.save, "main")}</div></form>`;
   }
 
