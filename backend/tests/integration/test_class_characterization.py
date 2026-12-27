@@ -19,6 +19,7 @@ from tempo.db.models import (
     ActivityRow,
     ClassAttendanceRow,
     ConditionRow,
+    JobRunRow,
     NotificationRow,
     PlaceRow,
 )
@@ -644,6 +645,8 @@ def test_a_reminder_follows_its_class(sessions: sessionmaker[Session]) -> None:
     sync_classes(sessions, feed(later), NOW + timedelta(hours=1), TZ)
     assert reminders_job(sessions, at(8, 10), TZ) == 0  # its former time
     assert reminders_job(sessions, at(8, 13), TZ) == 1
+    with sessions.begin() as s:
+        s.add(JobRunRow(name="reminders", last_success_at=at(8, 13)))
     with sessions() as s:
         fired = s.scalars(select(NotificationRow).where(NotificationRow.kind == "reminder")).one()
         assert fired.message == "Prendre la calculatrice"
