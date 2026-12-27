@@ -104,6 +104,13 @@ def open_parts(session: Session, row: ActivityRow) -> list[ActivityRow]:
     return list(session.scalars(query))
 
 
+def end_parts(session: Session, row: ActivityRow) -> None:
+    """The deadline of a task is that of its open sessions set at a time."""
+    for part in open_parts(session, row):
+        part.earliest_start_at = min(part.earliest_start_at, row.earliest_start_at)
+        part.latest_end_at = row.latest_end_at
+
+
 def record_work(
     session: Session,
     row: ActivityRow,
@@ -724,6 +731,7 @@ def upsert_from_source(
     elif any(getattr(row, key) != value for key, value in values.items()):
         for key, value in values.items():
             setattr(row, key, value)
+        end_parts(session, row)
         outcome = "updated"
     row.received = version
     set_conditions(session, row.id, "coach", True, suggested(day, at, row.duration_minutes))

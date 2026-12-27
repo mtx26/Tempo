@@ -485,7 +485,7 @@ class TempoPage extends HTMLElement {
     this._busy = true;
     let found = null;
     try {
-      const { activities } = await this._read("list_activities", { start: item.start, end: item.end, kind: item.type });
+      const { activities } = await this._read("list_activities", item.part_of ? { kind: item.type } : { start: item.start, end: item.end, kind: item.type });
       const id = item.part_of || item.activity_id;
       found = activities.find((activity) => activity.id === id);
       this._part = found?.fixed_sessions?.find((session) => session.id === item.activity_id);
@@ -527,14 +527,14 @@ class TempoPage extends HTMLElement {
 
   // A session of the work shown, at a day and time of the user's.
   _do_setAt() {
+    const { id, kind, title, place_id } = this._view === "form" ? this._form.activity : this._activity;
     this._do_add();
-    const { id, kind, title, place_id } = this._activity;
     Object.assign(this._form, { partOf: id, kind, title, place: place_id || "", minutes: 120 });
     this._show("form");
   }
 
   _edit(activity) {
-    const start = this._wall(activity.planned_start || activity.window_start);
+    const start = this._wall(activity.planned_start || activity.held_at || activity.window_start);
     const was = {
       title: activity.title,
       place: activity.place_id || "",
@@ -811,6 +811,7 @@ class TempoPage extends HTMLElement {
       ${time}
       <label>${t.place}<select name="place">${places.map((p) => `<option value="${esc(p.id)}" ${p.id === form.place ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
       ${this._alert()}
+      ${work && form.activity ? this._button("setAt", "", t.setAt, "", this._info.journeys ? "" : "disabled") : ""}
       <div class="act">${form.activity ? this._button("remove", "", work ? t.drop : form.partOf ? t.takeOut : t.remove, "danger", this._info.journeys ? "" : "disabled") : ""}
       ${this._button("back", "", t.cancel, "flat")}${this._button("save", "", t.save, "main")}</div></form>`;
   }

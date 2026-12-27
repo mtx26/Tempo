@@ -262,7 +262,14 @@ def _put_back(session: Session, rows: list[ChangeRow], now: datetime) -> None:
         key = (row.table_name, str(state[KEYS.get(row.table_name, "id")]))
         first.setdefault(key, row.before)
         last[key] = row.after
-    keys = sorted(first, key=lambda key: ORDER.index(key[0]))
+    # A session set at a time refers to its task, in the same table.
+    keys = sorted(
+        first,
+        key=lambda key: (
+            ORDER.index(key[0]),
+            bool((first[key] or last[key] or {}).get("part_of")),
+        ),
+    )
     # Created: removed, a row before those it refers to; a series or a task once the activities
     # it took are back as they were.
     took = {
@@ -286,6 +293,9 @@ def _put_back(session: Session, rows: list[ChangeRow], now: datetime) -> None:
             _write(session, table, before, insert=True)
             continue
         changed = {k: v for k, v in before.items() if after.get(k) != v}
+        if table == "activity" and "part_of" in changed:
+            # The worker closes a session of a task once missed, never an activity of its own.
+            changed["status"] = before["status"]
         if table == "plan_item" and _moved(session, value, after):
             changed = {k: v for k, v in changed.items() if k not in ("start_at", "end_at")}
         if changed:

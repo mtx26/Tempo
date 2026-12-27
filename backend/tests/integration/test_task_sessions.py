@@ -275,3 +275,112 @@ def test_what_cannot_be_grouped(session: Session) -> None:
     assert "échéance" in refused(
         session, "create_event", **asked, fixed_sessions=[held], deadline="2026-12-09"
     )
+
+
+def test_a_grouping_is_undone_after_one_of_its_sessions_is_missed(session: Session) -> None:
+    """The worker closed the session of the task: on its own again, its work is to be done."""
+    seed(session)
+    alone: dict[str, Any] = {"kind": "study", "duration_minutes": 120}
+    own = do(session, "create_event", title="Bio", start="2026-12-07T14:00", **alone)["activity"]
+    plan(session)
+    alone["duration_minutes"] = 240
+    do(session, "create_event", title="Tout Bio", fixed_sessions=[own["id"]], **alone)
+    later = at(7, 16, 5)
+    plan(session, later)
+    assert status(session, own["id"]) == "missed"
+    undo_last(session, later)
+    plan(session, later)
+    assert status(session, own["id"]) == "active" and total(session, own["id"]) == 120
+
+
+SENT: dict[str, Any] = {"source": "devoirs", "external_id": "d1"}
+
+
+def test_a_service_never_removes_the_sessions_of_the_user(session: Session) -> None:
+    seed(session)
+    task = course(session, **SENT)
+    own = set_session(session, task, "2026-12-10T09:00")
+    assert do(session, "delete_event", **SENT)["kept"]
+    assert status(session, own) == "active"
+
+
+def test_the_deadline_a_service_changes_is_that_of_the_sessions(session: Session) -> None:
+    seed(session)
+    task = course(session, **SENT)
+    own = set_session(session, task, "2026-12-10T09:00")
+    course(session, **SENT, deadline="2026-12-20")
+    do(session, "update_event", activity_id=own, start="2026-12-15T09:00")
+    plan(session)
+    assert placed(session, own) == [(at(15, 9), at(15, 11))]
+
+
+def test_a_deadline_is_never_before_a_session_set_at_a_time(session: Session) -> None:
+    seed(session)
+    task = course(session)
+    own = set_session(session, task, "2026-12-11T09:00", title="Annales")
+    earlier: dict[str, Any] = {"activity_id": task, "deadline": "2026-12-09"}
+    assert "« Annales » est fixée le 11/12 à 09:00" in refused(session, "update_event", **earlier)
+    do(session, "cancel_event", activity_id=own)
+    do(session, "update_event", **earlier)
+    assert "« Annales »" in refused(session, "update_event", activity_id=own, restore=True)
+    do(session, "update_event", activity_id=own, restore=True, start="2026-12-09T14:00")
+    plan(session)
+    assert placed(session, own) == [(at(9, 14), at(9, 16))]
+
+
+@pytest.mark.parametrize("by_block", [True, False])
+def test_work_done_ahead_of_a_session_shortens_it(session: Session, by_block: bool) -> None:
+    seed(session)
+    task = course(session)
+    own = set_session(session, task, "2026-12-10T09:00")
+    plan(session)
+    said: dict[str, Any] = {"activity_id": own}
+    if by_block:
+        block = select(PlanItemRow.id).where(PlanItemRow.activity_id == uuid.UUID(own))
+        said = {"block_id": str(session.scalar(block))}
+    assert do(session, "log_work", **said, minutes=30)["logged_minutes"] == 30
+    plan(session)
+    assert placed(session, own) == [(at(10, 9), at(10, 10, 30))]
+    assert total(session, task) == 600 - 30 - 90
+    # The rest of it is then done at its time.
+    later = at(10, 10, 35)
+    do(session, "report_activity", now=later, activity_id=own, outcome="done")
+    (work,) = [a for a in listed(session, later) if a["id"] == task]
+    assert (status(session, own), work["done_minutes"]) == ("done", 120)
+
+
+def test_a_time_over_is_grouped_where_the_plan_put_it_since(session: Session) -> None:
+    seed(session)
+    alone: dict[str, Any] = {"kind": "study", "duration_minutes": 120}
+    own = do(session, "create_event", title="Bio", start="2026-12-07T14:00", **alone)["activity"]
+    plan(session)
+    later = at(7, 16, 5)
+    asked = {"title": "Tout Bio", **alone, "fixed_sessions": [own["id"]]}
+    answer = run_operation(ctx(session, now=later), "create_event", asked)
+    assert "déjà passé" in answer["error"]
+    plan(session, later)
+    since = placed(session, own["id"])
+    do(session, "create_event", now=later, **asked)
+    plan(session, later)
+    assert since[0][0] > later and placed(session, own["id"]) == since
+
+
+def test_a_session_takes_the_journeys_of_its_task(session: Session) -> None:
+    seed(session)
+    task = course(session, place_id="campus", travel_to=False, travel_back=False)
+    own = session.get_one(ActivityRow, uuid.UUID(set_session(session, task, "2026-12-10T09:00")))
+    assert (own.place_id, own.travel_to, own.travel_back) == ("campus", False, False)
+    other = set_session(session, task, "2026-12-11T09:00", place_id="", travel_back=False)
+    assert session.get_one(ActivityRow, uuid.UUID(other)).travel_to is not False
+
+
+def test_a_change_of_length_tells_what_exceeds_the_work(session: Session) -> None:
+    seed(session)
+    task = course(session, duration_minutes=120)
+    own = set_session(session, task, "2026-12-10T09:00", 60)
+    changed = do(session, "update_event", activity_id=own, duration_minutes=180)
+    assert changed["minutes_over_work"] == 60
+    assert (
+        do(session, "update_event", activity_id=task, duration_minutes=150)["minutes_over_work"]
+        == 30
+    )

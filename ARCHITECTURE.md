@@ -753,12 +753,14 @@ Règles du modèle :
   rattachée à son travail par `part_of`. `create_event` (`part_of`, `start`, durée) l'ajoute,
   `update_event` la déplace, `cancel_event` la retire ; `create_event` avec `fixed_sessions`
   regroupe en un travail des études ou tâches déjà tenues à une heure, qui gardent identifiant,
-  heure, lieu et notes (leur travail déjà noté passe au nouveau). Ouverte, ses minutes sont ôtées de ce que Tempo place
-  librement (`ops.set_minutes`) ; faite, elles s'enregistrent sur le travail ; manquée, faite en
+  heure prévue, lieu et notes (leur travail déjà noté passe au nouveau). Au lieu de son travail,
+  une séance en reprend les trajets, sauf choix contraire. Ouverte, ses minutes sont ôtées de ce
+  que Tempo place librement (`ops.set_minutes`) ; faite, elles s'enregistrent sur le travail ; manquée, faite en
   partie, retirée, ou passée sans avoir eu de créneau, ce qui n'est pas fait redevient du
-  travail à placer. L'échéance, le découpage et la fin sont ceux du travail entier : une séance
-  après l'échéance est refusée, un travail terminé (son total atteint compris) ou annulé clôt ses
-  séances. Des séances fixées au-delà du travail restant sont acceptées et dites dans l'aperçu ;
+  travail à placer ; en partie faite d'avance, elle garde son heure et raccourcit. L'échéance, le découpage et la fin sont ceux du travail entier : une séance
+  après l'échéance est refusée, comme une échéance avancée avant une séance ; un travail terminé (son total atteint compris) ou annulé clôt ses
+  séances (rouvrir ou restaurer le travail ne les rend pas, annuler le changement si). Un service
+  qui supprime son travail ne supprime jamais les séances ajoutées par l'utilisateur : il est gardé. Des séances fixées au-delà du travail restant sont acceptées et dites dans l'aperçu ;
   le total ne change que si l'utilisateur le demande. `list_activities` montre un seul travail,
   ses séances fixées dedans (`fixed_sessions`).
 - Étude et tâches (catégories de travail, `const.WORK_CATEGORIES`) : le reste dû = durée −

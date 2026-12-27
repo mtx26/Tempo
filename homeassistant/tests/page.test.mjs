@@ -207,6 +207,8 @@ test("a session of a work is added, changed and removed at a time", async () => 
   assert.doesNotMatch(drawn(), /data-a="mode"|name="by"/);
   page._form.minutes = 90;
   assert.deepEqual(page._change(), { name: "update_event", arguments: { activity_id: "s", duration_minutes: 90 } });
+  page._do_whole(); // offered in the form of the whole work too
+  assert.match(drawn(), /data-a="setAt"/);
   page._do_setAt();
   Object.assign(page._form, { title: "Révision", day: "2099-01-02", time: "09:00" });
   assert.deepEqual(page._refusals(), {});
