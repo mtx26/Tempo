@@ -1835,10 +1835,11 @@ sans décision de l'utilisateur :
 - au même rang, rien de nouveau ne commence, ni ne demande de partir, pendant la validité d'un
   aperçu (`PLAN_PROPOSAL_VALIDITY`) quand autre chose est possible : il serait périmé avant
   l'accord (`_Builder._hurried`) ;
-- un but s'arrête à la moitié du temps restant, sauf s'il n'a encore aucune solution : il garde
-  alors tout le temps, trop court pour un autre but ; le dernier a tout le reste. Les échéances
-  et le but 3 s'arrêtent aussi après 5 s sans mieux (`GOAL_PATIENCE_SECONDS`). Une même demande
-  peut donc s'arrêter avant le meilleur plan ;
+- un but ne laisse la place au suivant qu'une fois prouvé le meilleur : l'ordre des buts prime.
+  Exceptions : s'il manque du travail, il s'arrête à 80 % du temps restant (`GOAL_SHARE`), pour
+  les échéances, sauf s'il n'a encore aucune solution ; les échéances et le but 3 s'arrêtent
+  aussi après 5 s sans mieux (`GOAL_PATIENCE_SECONDS`). Sur un plan très chargé, le but 3 peut
+  donc ne pas avoir de temps ;
 - la recherche par échéance part d'un placement serré, sans les pauses, que le but 1 remet
   ensuite où il peut.
 

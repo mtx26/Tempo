@@ -59,6 +59,7 @@ from tempo.const import (
     CONDITION_PER_MINUTE,
     DISTRIBUTION_PER_MINUTE,
     GOAL_PATIENCE_SECONDS,
+    GOAL_SHARE,
     HOME_STAY,
     MISSING_BREAK_COST,
     PLAN_PROPOSAL_VALIDITY,
@@ -1857,16 +1858,21 @@ def objective_lower_bound(needs: list[tuple[int, int, int]]) -> int:
 
 class _Stopper(cp_model.CpSolverSolutionCallback):
     """Stops a search that has a solution: at a value no solution can beat (``bound``), after
-    ``share`` seconds, or ``patience`` seconds after the last better solution (None: never).
-    Without a solution by then it lasts its whole time limit: a model that slow to answer
-    leaves the next goals no time to do so."""
+    ``share`` seconds while ``missing`` is not 0, or ``patience`` seconds after the last better
+    solution (None: never). Without a solution by then it lasts its whole time limit: a model
+    that slow to answer leaves the next goals no time to do so."""
 
     def __init__(
-        self, solver: cp_model.CpSolver, bound: int, share: float, patience: float | None
+        self,
+        solver: cp_model.CpSolver,
+        bound: int,
+        share: float,
+        missing: cp_model.LinearExprT,
+        patience: float | None,
     ) -> None:
         super().__init__()
-        self.solver, self.bound, self.patience = solver, bound, patience
-        self.reached = False
+        self.solver, self.bound, self.missing, self.patience = solver, bound, missing, patience
+        self.reached = self.found = False
         self.until = perf_counter() + share
         self.timer: threading.Timer | None = None
 
@@ -1877,17 +1883,20 @@ class _Stopper(cp_model.CpSolverSolutionCallback):
     def on_solution_callback(self) -> None:
         self.cancel()
         self.reached = self.objective_value <= self.bound
-        left = self.until - perf_counter()
         if self.reached:
             self.stop_search()
             return
-        if left <= 0 or self.until == inf:
-            self.until = inf
-            return
-        wait = left if self.patience is None else min(left, self.patience)
-        self.timer = threading.Timer(wait, self.solver.stop_search)
-        self.timer.daemon = True
-        self.timer.start()
+        left = self.until - perf_counter()
+        if left <= 0 and not self.found:
+            self.until = left = inf
+        self.found = True
+        wait = max(0.0, left) if self.value(self.missing) else inf
+        if self.patience is not None:
+            wait = min(wait, self.patience)
+        if wait < inf:
+            self.timer = threading.Timer(wait, self.solver.stop_search)
+            self.timer.daemon = True
+            self.timer.start()
 
 
 class _Search:
@@ -1904,16 +1913,16 @@ class _Search:
         goal: cp_model.LinearExprT,
         lowest: int = 0,
         *,
-        share: float = 0.5,
+        missing: cp_model.LinearExprT = 0,
         patience: float | None = None,
     ) -> tuple[str, float | None]:
-        """``goal`` as low as a ``share`` of the time left allows (all of it when no
-        solution came by then); ``lowest``: a value no solution can beat. The status and the
-        best proven bound."""
+        """``goal`` as low as the time left allows, or ``GOAL_SHARE`` of it while the solution
+        has something ``missing``, for the next goals to serve; ``lowest``: a value no solution
+        can beat. The status and the best proven bound."""
         model, solver = self.model, cp_model.CpSolver()
         left = max(0.0, self.until - perf_counter())
-        stopper = _Stopper(solver, lowest, share * left, patience)
-        solver.parameters.max_time_in_seconds = left if self.best is None else share * left
+        stopper = _Stopper(solver, lowest, GOAL_SHARE * left, missing, patience)
+        solver.parameters.max_time_in_seconds = left
         solver.parameters.num_workers = self.workers
         # Measured on the circuit's element constraints: probing them took 4 s of a 5-s budget on
         # a 4-day week; on two weeks with 18 activities, each presolve round about 6 s, one round
@@ -1970,7 +1979,7 @@ def _nearest_first(builder: _Builder, search: _Search) -> tuple[bool, bool]:
         before, start = search.value(goal), search.best
         if not better:
             builder.warm_start(regular=False)
-        status, _ = search.minimize(goal, patience=GOAL_PATIENCE_SECONDS)
+        status, _ = search.minimize(goal, missing=goal, patience=GOAL_PATIENCE_SECONDS)
         proven = proven and status in _PROVEN
         if search.value(goal) < before:
             better = True
@@ -2007,9 +2016,10 @@ def solve(
     before = perf_counter()
     prepared = None if started is None else before - started
     search = _Search(builder.model, (started or before) + time_limit_seconds, workers)
-    status_name, bound = search.minimize(builder.objective, lowest)
+    missing = cp_model.LinearExpr.sum(builder.placing)
+    status_name, bound = search.minimize(builder.objective, lowest, missing=missing)
     if search.best is not None:
-        if search.value(cp_model.LinearExpr.sum(builder.placing)):
+        if search.value(missing):
             better, proven = _nearest_first(builder, search)
             if better or status_name not in _PROVEN:
                 status_name, again = search.minimize(builder.objective, lowest)
@@ -2017,7 +2027,7 @@ def solve(
             if not proven or status_name not in _PROVEN:
                 status_name = "FEASIBLE"
         search.keep(builder.objective)
-        search.minimize(builder.comfort(), share=1, patience=GOAL_PATIENCE_SECONDS)
+        search.minimize(builder.comfort(), patience=GOAL_PATIENCE_SECONDS)
     spent = perf_counter() - before
     solver = search.best
     if solver is None:
