@@ -1530,6 +1530,8 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     action = "restauration de l'activité" if result.get("restored") else CATALOG[said].label
     if label:
         action += f" « {label} »"
+    if name == "create_event" and result.get("part_of"):
+        action += f", séance de « {result['part_of']} »"
     if condition := result.get("condition") or result.get("removed"):  # set, or deleted
         action += f" : {_condition(condition, session)}"
     if entity.get("message"):  # a reminder: what it says, and when (#67)
@@ -1579,6 +1581,10 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     if rule := result.get("rrule"):
         action += f", {_recurrence(rule, tz)}"
     action += _occurrences(result)
+    if grouped := result.get("grouped_sessions"):
+        action += f", {grouped} séance(s) déjà fixée(s) regroupée(s)"
+    if over := result.get("minutes_over_work"):
+        action += f", {over} min de plus que le travail restant"
     if "windows" in result:
         action += f" ({result['windows']} créneau(x))"
     if "aliases" in result:

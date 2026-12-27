@@ -92,7 +92,7 @@ def test_completed_task_removes_every_remaining_session(session: Session) -> Non
     assert states[planned[0].id] == "done"
     assert all(state in ("done", "cancelled") for state in states.values())
     later = planned[-1].end_at + timedelta(hours=1)
-    assert mark_missed_blocks(session, later) == 0
+    assert mark_missed_blocks(session, later, TZ) == 0
     replan(session, FakeRouting(), later, TZ, reason="t")
     kinds = [n.kind for n in session.scalars(select(NotificationRow))]
     assert "missed_block" not in kinds

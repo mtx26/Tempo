@@ -24,7 +24,7 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import ColumnElement, delete, func, inspect, or_, select
+from sqlalchemy import ColumnElement, delete, func, inspect, or_, select, update
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, object_session
 
@@ -104,17 +104,20 @@ from tempo.domain.ops import (
     complete_block,
     create_series,
     delete_activity,
+    end_parts,
     end_series_before,
     expand_series,
     given_at,
     given_time,
     logged,
     occurrences,
+    open_parts,
     period_start,
     protected,
     record_work,
     remaining,
     set_conditions,
+    set_minutes,
     split_series,
     starts_from,
     update_series,
@@ -480,7 +483,7 @@ class ActivitiesIn(Strict):
 def activity_out(row: ActivityRow, done: Mapping[uuid.UUID, int] | None = None) -> dict[str, Any]:
     """An activity as the operations return it; ``done``: the work logged (``logged``) when
     already read for several."""
-    work = row.kind in WORK_CATEGORIES
+    work = row.kind in WORK_CATEGORIES and row.part_of is None  # else logged on its task
     if work and done is None:
         done = logged(object_session(row), [row.id])  # type: ignore[arg-type]
     return {
@@ -513,6 +516,7 @@ def activity_out(row: ActivityRow, done: Mapping[uuid.UUID, int] | None = None) 
         "place_id": row.place_id,
         "series_id": None if row.series_id is None else str(row.series_id),
         "occurrence_key": row.occurrence_key,
+        **({} if row.part_of is None else {"part_of": str(row.part_of)}),
         "source": row.source,
         "external_id": row.source_ref,
     }
@@ -522,19 +526,23 @@ def activity_out(row: ActivityRow, done: Mapping[uuid.UUID, int] | None = None) 
     "list_activities",
     "Search activities (study, tasks, personal events, trainings, races) by period, kind or "
     "title, with their sessions and, for study and tasks, the work done and left; "
-    "unplanned_minutes: what the plan could not place. Without "
-    "start: the upcoming ones and all the open work. Returns ids needed to modify them.",
+    "unplanned_minutes: what the plan could not place; fixed_sessions: the sessions of a study or "
+    "task the user set at a day and time, held_at (each with its own id, place and notes, its "
+    "minutes counted in that work). Without start: the upcoming ones and all the open work. "
+    "Returns ids needed to modify them.",
     ActivitiesIn,
     mutates=False,
 )
 def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
     query = (  # the classes are in the schedule (get_schedule)
         select(ActivityRow)
-        .where(ActivityRow.kind != "class")
+        .where(ActivityRow.kind != "class", ActivityRow.part_of.is_(None))
         .order_by(ActivityRow.earliest_start_at)
     )
+    parts = select(ActivityRow).where(ActivityRow.part_of.is_not(None))
     if not body.include_inactive:
         query = query.where(ActivityRow.status.in_(ACTIVE_STATES))
+        parts = parts.where(ActivityRow.status.in_(ACTIVE_STATES))
     if body.kind:
         query = query.where(ActivityRow.kind == body.kind)
     if body.start is None:  # a recurring goal: its period under way
@@ -547,7 +555,12 @@ def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
     if body.end:
         query = query.where(ActivityRow.earliest_start_at < _local(body.end, ctx.tz))
     if body.text:
-        query = query.where(ActivityRow.title.ilike(f"%{body.text}%"))
+        named = ActivityRow.title.ilike(f"%{body.text}%")
+        query = query.where(
+            or_(
+                named, ActivityRow.id.in_(parts.where(named).with_only_columns(ActivityRow.part_of))
+            )
+        )
     if body.source is not None:
         query = query.where(ActivityRow.source == body.source)
     rows = list(ctx.session.scalars(query))
@@ -556,12 +569,29 @@ def list_activities(ctx: OpContext, body: ActivitiesIn) -> dict[str, Any]:
     plan = {} if version is None else version.summary
     left = plan.get("unplanned_minutes", {})
     unplaced = plan.get("unplaced_activities", [])
-    found = []
-    for row in rows:
+
+    def shown(row: ActivityRow) -> dict[str, Any]:
         out = activity_out(row, done)
         missing = left.get(out["id"]) or (row.duration_minutes if out["id"] in unplaced else None)
-        found.append(out | ({"unplanned_minutes": missing} if missing else {}))
-    return {"activities": found}
+        return out | ({"unplanned_minutes": missing} if missing else {})
+
+    set_at: dict[uuid.UUID | None, list[dict[str, Any]]] = {}
+    for part in ctx.session.scalars(parts.where(ActivityRow.part_of.in_([r.id for r in rows]))):
+        held = given_at(ctx.session, part.id, ctx.tz)
+        set_at.setdefault(part.part_of, []).append(
+            shown(part) | ({} if held is None else {"held_at": held.isoformat()})
+        )
+    return {
+        "activities": [
+            shown(row)
+            | (
+                {"fixed_sessions": sorted(own, key=lambda s: s.get("held_at") or "")}
+                if (own := set_at.get(row.id))
+                else {}
+            )
+            for row in rows
+        ]
+    }
 
 
 @operation(
@@ -1107,6 +1137,19 @@ class EventIn(Strict):
         max_length=column_length(RecurrenceSeriesRow.rrule),
         description="RFC 5545 RRULE for a recurring event, e.g. FREQ=WEEKLY;BYDAY=TU;COUNT=10",
     )
+    part_of: str | None = Field(
+        default=None,
+        description="The id of a study or task (list_activities): this is a session of it at the "
+        "day and time the user gives (start, duration_minutes), its minutes counted in that "
+        "work, the rest still placed by Tempo; title and place by default those of the work, notes "
+        "its own",
+    )
+    fixed_sessions: list[str] = Field(
+        default=[],
+        description="Study and tasks: ids of study or tasks of one block already held at a time, "
+        "grouped as the sessions of this new one: they keep their id, time, title, place and "
+        "notes, and count in its duration_minutes (the whole work, theirs included)",
+    )
     source: Source | None = None
     external_id: ExternalId | None = Field(
         default=None,
@@ -1280,6 +1323,10 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     today = ctx.now.astimezone(ctx.tz).date()
     if body.deadline is not None and body.deadline < today:
         raise OpError("échéance déjà passée")
+    if body.fixed_sessions and (body.per or body.start or body.duration_minutes is None):
+        raise OpError(
+            "regrouper des séances : un travail et sa durée totale, sans heure ni période"
+        )
     if body.per is not None and (body.deadline or body.window_end):
         raise OpError("un objectif récurrent vise la fin de chaque période : pas d'échéance")
     bounds = _bounds(body)
@@ -1331,7 +1378,109 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if body.start is not None:  # a time given (user's decisions of 21/12 and 22/12, #43)
         _at_time(ctx, row, _local(body.start, ctx.tz))
     ctx.session.flush()
-    return {"activity": activity_out(row), **written}
+    for activity_id in body.fixed_sessions:
+        _group(ctx, _work(ctx, activity_id), row)
+    grouped: dict[str, Any] = {}
+    if body.fixed_sessions:
+        grouped = {"grouped_sessions": len(body.fixed_sessions), **_over_work(ctx, row)}
+    return {"activity": activity_out(row), **written, **grouped}
+
+
+def _over_work(ctx: OpContext, task: ActivityRow) -> dict[str, int]:
+    """The minutes its sessions set at a time take over the work left, told in the preview."""
+    left = remaining(task, logged(ctx.session, [task.id]))
+    over = 0 if left is None else set_minutes(ctx.session, [task.id]).get(task.id, 0) - left
+    return {"minutes_over_work": over} if over > 0 else {}
+
+
+def _group(ctx: OpContext, row: ActivityRow, task: ActivityRow) -> None:
+    """An activity already in the plan at a time becomes a session of ``task``: what is left of
+    it, at the time it is planned at (refused after the task's deadline); its work already logged
+    follows."""
+    given = given_at(ctx.session, row.id, ctx.tz)
+    if given is None or row.split or row.status != "active" or row.series_id or row.part_of:
+        raise OpError(
+            f"« {row.title} » : seule une étude ou une tâche en cours, d'un seul bloc, tenue à une "
+            "heure et hors série devient une séance d'un travail"
+        )
+    given = row.start_at or given  # its time over, the plan put it elsewhere since
+    row.duration_minutes = remaining(row, logged(ctx.session, [row.id]))
+    if given + timedelta(minutes=row.duration_minutes or 0) <= ctx.now:
+        raise OpError(f"« {row.title} » : horaire déjà passé, donnez-lui d'abord une heure à venir")
+    row.earliest_start_at = min(row.earliest_start_at, task.earliest_start_at)
+    row.latest_end_at = task.latest_end_at
+    row.kind, row.part_of = task.kind, task.id
+    row.user_modified = True  # the user's: a service that sent it no longer changes it
+    ctx.session.execute(
+        update(WorkLogRow).where(WorkLogRow.activity_id == row.id).values(activity_id=task.id)
+    )
+    _at_time(ctx, row, given)
+    ctx.session.flush()
+
+
+_PART_FIELDS = frozenset(
+    {
+        *("part_of", "kind", "scheduling", "title", "notes", "start", "end", "duration_minutes"),
+        *("place_id", "travel_to", "travel_back", "depart_from", "late_allowed"),
+    }
+)
+OF_ITS_TASK = (
+    "échéance, découpage, répétition, travail terminé : sur le travail entier, pas sur une séance"
+)
+
+
+def _open_task(ctx: OpContext, activity_id: str) -> ActivityRow:
+    """The study or task a session set at a time is a part of, still open."""
+    task = _work(ctx, activity_id)
+    if task.part_of is not None:
+        raise OpError("c'est déjà une séance d'un travail : ajoutez-la à ce travail")
+    if task.status not in ACTIVE_STATES:
+        raise OpError(f"travail {_STATUS_WORDS[task.status]} : rouvrez-le d'abord")
+    return task
+
+
+def _create_part(ctx: OpContext, body: EventIn) -> dict[str, Any]:
+    """A session of study or of a task at the day and time the user gives (issue #90): an
+    activity of one block held there (``_at_time``), whose minutes count in its task."""
+    task = _open_task(ctx, body.part_of or "")
+    if set(body.model_dump(exclude_defaults=True)) - _PART_FIELDS:
+        raise OpError(OF_ITS_TASK)
+    begin = None if body.start is None else _local(body.start, ctx.tz)
+    minutes = body.duration_minutes
+    if minutes is None and begin is not None and body.end is not None:
+        minutes = int((_local(body.end, ctx.tz) - begin).total_seconds() // 60)
+    if begin is None or minutes is None or minutes <= 0:
+        raise OpError("séance d'un travail : jour, heure et durée non précisés")
+    if begin + timedelta(minutes=minutes) <= ctx.now:
+        raise OpError("horaire déjà passé : le travail déjà fait se déclare en minutes")
+    place = task.place_id
+    if body.place_id is not None:  # '' = no place
+        place = _place(ctx, body.place_id) if body.place_id else None
+    # At the place of its task, its journeys are those the user chose for it.
+    stated = {"depart_place_id" if n == "depart_from" else n for n in body.model_fields_set}
+    names = {"travel_to", "travel_back", "depart_place_id"} - stated
+    if place != task.place_id:
+        names = set()
+    row = ActivityRow(
+        id=ctx.new_id(),
+        source="assistant",
+        part_of=task.id,
+        kind=task.kind,
+        title=body.title or task.title,
+        notes=body.notes,
+        scheduling="flexible",
+        duration_minutes=minutes,
+        place_id=place,
+        earliest_start_at=task.earliest_start_at,
+        latest_end_at=task.latest_end_at,
+        status="active",
+        **(_travel(ctx, body) | {name: getattr(task, name) for name in names}),
+        **({} if body.late_allowed is None else {"late_allowed": body.late_allowed}),
+    )
+    ctx.session.add(row)
+    _at_time(ctx, row, begin)
+    ctx.session.flush()
+    return {"activity": activity_out(row), "part_of": task.title, **_over_work(ctx, task)}
 
 
 def _mode(ctx: OpContext, body: EventIn) -> str | None:
@@ -1401,8 +1550,10 @@ def _put(
     "week; nothing is planned after its deadline without the user's approval; without a "
     "duration it is kept but not planned), a personal event (fixed appointment, flexible "
     "outing where Tempo picks the time in a window, all-day busy or informative, multi-day, "
-    "recurring RRULE), a training (flexible) or a race (fixed). Never invent a duration, time "
-    "or place: ask when unknown.",
+    "recurring RRULE), a training (flexible) or a race (fixed). A session of a study or task at a "
+    "day and time the user gives: part_of (never another task for it); minutes_over_work: the "
+    "sessions set at a time exceed the work left, ask whether its total grows. Never invent a "
+    "duration, time or place: ask when unknown.",
     EventIn,
     mutates=True,
     replan=True,
@@ -1410,6 +1561,8 @@ def _put(
     undoable=True,
 )
 def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
+    if body.part_of is not None:
+        return _create_part(ctx, body)
     body = body.model_copy(update={"scheduling": _mode(ctx, body)})
     _check_source(body)
     if body.place_id is not None:  # '' = no place, as for update_event
@@ -1421,10 +1574,10 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         body = body.model_copy(update={"title": "Étude"})
     if body.kind in WORK_CATEGORIES:
         return _create_work(ctx, body)
-    if body.per or body.deadline or body.splittable is not None:
+    if body.per or body.deadline or body.splittable is not None or body.fixed_sessions:
         raise OpError(
-            "objectif récurrent, échéance et découpage en séances : pour l'étude et les tâches "
-            "seulement"
+            "objectif récurrent, échéance, séances regroupées et découpage en séances : pour "
+            "l'étude et les tâches seulement"
         )
     if body.scheduling is None:
         raise OpError("heure fixe ou flexible non précisée")
@@ -1598,12 +1751,16 @@ def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     if body.deadline is not None and not body.clear_deadline:
         end = end_of_day(body.deadline, ctx.tz)
     if end is not None or body.clear_deadline:
+        for part in open_parts(ctx.session, row):
+            _before(ctx, part, end)
         row.latest_end_at = end
         changed.append("deadline")
     if body.window_start is not None:
         row.earliest_start_at = _local(body.window_start, ctx.tz)
         changed.append("window")
     _coherent(ctx.tz, row.kind, row.earliest_start_at, row.latest_end_at, None)
+    if "deadline" in changed:
+        end_parts(ctx.session, row)
     if {body.splittable, body.session_min_minutes, body.session_max_minutes} != {None}:
         row.session_min, row.session_max = _bounds(body, row)
         changed.append("sessions")
@@ -1613,8 +1770,23 @@ def _apply_work_changes(ctx: OpContext, row: ActivityRow, body: EventUpdateIn) -
     return changed
 
 
-SPLIT_TIMES = "activité en plusieurs séances : ses heures se donnent par une condition"
-"""Split work gets no single time: its hours are a condition of its own (``set_condition``)."""
+def _before(ctx: OpContext, part: ActivityRow, end: datetime | None) -> None:
+    """A session set at a time never ends after the deadline of its task."""
+    held = given_at(ctx.session, part.id, ctx.tz)
+    if end and held and held + timedelta(minutes=part.duration_minutes or 0) > end:
+        raise OpError(
+            f"« {part.title} » est fixée le {held.astimezone(ctx.tz):%d/%m à %H:%M}, après "
+            f"l'échéance ({deadline_words(end, ctx.tz)}) : déplacez-la ou retirez-la d'abord, ou "
+            "reportez l'échéance"
+        )
+
+
+SPLIT_TIMES = (
+    "activité en plusieurs séances : ajoutez-lui une séance à cette heure, ou donnez ses heures "
+    "par une condition"
+)
+"""Split work gets no single time: a session of it does (``_create_part``), or its hours are a
+condition of its own (``set_condition``)."""
 FLEXIBLE_WORK = (
     "l'étude et les tâches sont flexibles : une heure donnée (start) les tient à cette heure"
 )
@@ -1632,6 +1804,10 @@ def _at_time(ctx: OpContext, row: ActivityRow, begin: datetime) -> None:
         raise OpError(SPLIT_TIMES)
     if row.kind in WORK_CATEGORIES:
         minutes = remaining(row, logged(ctx.session, [row.id]))
+        if minutes is not None:
+            minutes -= set_minutes(ctx.session, [row.id]).get(row.id, 0)
+            if minutes <= 0:
+                raise OpError("tout le travail restant a déjà ses séances à une heure donnée")
     else:
         minutes = row.duration_minutes
     if minutes is None:
@@ -1796,6 +1972,13 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
     ]
     if work_only and row.kind not in WORK_CATEGORIES:
         raise OpError(f"{', '.join(work_only)} : pour l'étude et les tâches seulement")
+    if row.part_of is not None:
+        if work_only or body.window_start or body.window_end:
+            raise OpError(OF_ITS_TASK)
+        if body.restore:
+            row.latest_end_at = _open_task(ctx, str(row.part_of)).latest_end_at
+            if body.start is None:
+                _before(ctx, row, row.latest_end_at)
     if body.completed is False and row.status == "done":
         row.status = "active"  # reopened, with the other changes given (``_settle``)
     if body.restore and row.status == "cancelled":
@@ -1818,11 +2001,18 @@ def update_event(ctx: OpContext, body: EventUpdateIn) -> dict[str, Any]:
             exceeded = {}
             if deadline and (row.latest_end_at is None or row.latest_end_at > deadline):
                 exceeded = {"deadline_exceeded": deadline.isoformat()}
+            over: dict[str, int] = {}
+            if "duration_minutes" in changed and row.kind in WORK_CATEGORIES:
+                task = row
+                if row.part_of is not None:
+                    task = ctx.session.get_one(ActivityRow, row.part_of)
+                over = _over_work(ctx, task)
             return {
                 "activity": activity_out(row),
                 "changed": changed,
                 "restored": body.restore,
                 **exceeded,
+                **over,
             }
         cancelled = close(ctx.session, row, "done")  # the changes given, then done
         return {"activity": activity_out(row), "changed": changed, "cancelled_sessions": cancelled}
@@ -2025,7 +2215,8 @@ class CancelEventIn(Strict):
 @operation(
     "cancel_event",
     "Cancel an activity (kept in history; study or a task abandoned: its remaining sessions "
-    "go), or a recurring event's occurrence / following / whole series. A class or another "
+    "go; one of its fixed_sessions, by its own id: only that session, its minutes placed again "
+    "by Tempo), or a recurring event's occurrence / following / whole series. A class or another "
     "event of an imported calendar cannot be cancelled here (its calendar is the authority).",
     CancelEventIn,
     mutates=True,
@@ -2071,7 +2262,7 @@ class SourceElementIn(Strict):
     "delete_event",
     "API services only, never in conversation: delete the element a service sent (source + "
     "external_id) with its sessions; the order of its other elements no longer refers to it. "
-    "One the user edited (a time given included), or one done, partly done, missed or "
+    "One the user edited (a time or a session given included), or one done, partly done, missed or "
     "cancelled, is kept (kept: true) and the user is told; one unknown or already deleted: "
     "nothing to do (outcome: absent).",
     SourceElementIn,
@@ -2088,7 +2279,8 @@ def delete_event(ctx: OpContext, body: SourceElementIn) -> dict[str, Any]:
     ).one_or_none()
     if row is None:
         return {"outcome": "absent"}
-    if protected(row):
+    parts = select(ActivityRow.id).where(ActivityRow.part_of == row.id).limit(1)
+    if protected(row) or ctx.session.scalar(parts) is not None:  # its sessions are the user's
         notify(
             ctx.session,
             "coach_plan_conflict",
@@ -2153,6 +2345,8 @@ def report_activity(ctx: OpContext, body: ReportIn) -> dict[str, Any]:
         current = started[-1]
         if body.outcome == "missed":
             current.state = "missed"
+            if row.part_of is not None:  # its task places its minutes again
+                close(ctx.session, row, "missed")
         else:
             try:
                 complete_block(ctx.session, current, ctx.now, body.actual_minutes)
@@ -2198,6 +2392,10 @@ class WorkIn(Strict):
     undoable=True,
 )
 def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
+    key = None if body.idempotency_key is None else f"user:{body.idempotency_key}"
+    sent = select(ActivityRow).join(WorkLogRow).where(WorkLogRow.idempotency_key == key)
+    if key and (known := ctx.session.scalar(sent)) is not None:  # the same request again
+        return {"logged_minutes": 0, "duplicate": True, "activity": activity_out(known)}
     try:
         if body.block_id is not None:
             block = _session_row(ctx, body.block_id)
@@ -2206,20 +2404,44 @@ def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
             if block.state in ("done", "partial"):
                 raise OpError(f"séance déjà déclarée ({_STATUS_WORDS[block.state]})")
             row = _work(ctx, str(block.activity_id))
-            worked = complete_block(ctx.session, block, ctx.now, body.minutes)
-            return {"logged_minutes": worked, "activity": activity_out(row)}
-        if body.activity_id is None or not body.minutes:
+            if body.minutes is None or not _ahead(ctx, row, body.minutes):
+                worked = complete_block(ctx.session, block, ctx.now, body.minutes)
+                return {"logged_minutes": worked, "activity": activity_out(row)}
+        elif body.activity_id is None or not body.minutes:
             raise OpError("indiquez une activité et une durée, ou une séance")
-        row = _work(ctx, body.activity_id)
-        key = None if body.idempotency_key is None else f"user:{body.idempotency_key}"
-        inserted = record_work(ctx.session, row, body.minutes, now=ctx.now, key=key, note=body.note)
+        else:
+            row = _work(ctx, body.activity_id)
+        minutes = body.minutes
+        part = None
+        if row.part_of is not None:  # logged on its task
+            part = row if _ahead(ctx, row, minutes) else None
+            block = next((s for s in row.shown if s.state in ("planned", "missed")), None)
+            if part is None and block is not None and minutes > 0:  # once per session
+                complete_block(ctx.session, block, ctx.now, minutes, key=key, note=body.note)
+                return {"logged_minutes": minutes, "activity": activity_out(row)}
+            row = ctx.session.get_one(ActivityRow, row.part_of)
+        inserted = record_work(ctx.session, row, minutes, now=ctx.now, key=key, note=body.note)
+        if part is not None and inserted and part.status == "active":
+            held = given_at(ctx.session, part.id, ctx.tz)
+            part.duration_minutes = (part.duration_minutes or 0) - minutes
+            if held is not None:
+                _at_time(ctx, part, held)
     except DomainError as exc:
         raise OpError(str(exc)) from exc
     return {
-        "logged_minutes": body.minutes if inserted else 0,
+        "logged_minutes": minutes if inserted else 0,
         "duplicate": not inserted,
         "activity": activity_out(row),
     }
+
+
+def _ahead(ctx: OpContext, row: ActivityRow, minutes: int) -> bool:
+    """Some of the work of a session set at a time still to come, done already: the session keeps
+    its time, for what is left of it."""
+    if row.part_of is None or row.status != "active":
+        return False
+    held = given_at(ctx.session, row.id, ctx.tz)
+    return held is not None and held > ctx.now and 0 < minutes < (row.duration_minutes or 0)
 
 
 def _work(ctx: OpContext, activity_id: str) -> ActivityRow:
@@ -3548,7 +3770,7 @@ def publish_plan(ctx: OpContext, computed: dict[str, Any]) -> dict[str, Any]:
     Time has gone on meanwhile as for a re-plan: past sessions of work missed, periods over
     closed (``service.calculate``)."""
     requested = pending_replan(ctx.session)
-    mark_missed_blocks(ctx.session, ctx.now)
+    mark_missed_blocks(ctx.session, ctx.now, ctx.tz)
     close_periods(ctx.session, ctx.now)
     version = publish(
         ctx.session,

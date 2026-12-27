@@ -506,6 +506,11 @@ class ActivityRow(Base):
     )
     occurrence_key: Mapped[str | None] = mapped_column(String(40))
     """Original start (UTC ISO) of a series occurrence: stable identity across edits."""
+    part_of: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("activity.id", ondelete="CASCADE"), index=True
+    )
+    """A session the user sets at a day and time (issue #90): the study or task it is a part of,
+    whose work it counts in (``domain.ops.set_minutes``)."""
     indoor: Mapped[bool] = mapped_column(default=False, server_default="false")
     """Trainings: the daylight is only for outdoor ones (default,
     ``planning.service._daylight``)."""
