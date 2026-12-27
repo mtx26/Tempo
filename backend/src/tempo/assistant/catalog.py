@@ -3398,6 +3398,13 @@ def create_reminder(ctx: OpContext, body: ReminderIn) -> dict[str, Any]:
         target = ctx.session.get(ActivityRow, parse_id(body.target_id, "activity"))
         if target is None:
             raise OpError("activité introuvable")
+        if target.status not in ACTIVE_STATES:
+            raise OpError(f"« {target.title} » est close : aucun rappel ne partirait")
+        coming = [s.start_at for s in target.sessions if s.state == "planned"]
+        if target.start_at is not None and max([target.start_at, *coming]) <= ctx.now:
+            raise OpError(f"« {target.title} » a déjà commencé : aucun rappel ne partirait")
+        if target.latest_end_at is not None and target.latest_end_at <= ctx.now:
+            raise OpError(f"« {target.title} » est passée : aucun rappel ne partirait")
         row.target_type, row.target_id = "activity", str(target.id)
     ctx.session.add(row)
     ctx.session.flush()

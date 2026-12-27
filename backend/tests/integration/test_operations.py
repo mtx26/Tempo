@@ -1253,7 +1253,7 @@ def test_relative_reminder_follows_its_target_without_duplicates(session: Sessio
 
     sessions = Once()
     assert reminders_job(sessions, at(8, 14, 35), TZ) == 2  # type: ignore[arg-type]
-    assert reminders_job(sessions, at(8, 14, 40), TZ) == 1  # type: ignore[arg-type]
+    assert reminders_job(sessions, at(8, 14, 40), TZ) == 0  # type: ignore[arg-type]
     notes = [n for n in session.scalars(select(NotificationRow)) if n.kind == "reminder"]
     assert len(notes) == 2  # the repeat is de-duplicated
     ok(session, "update_event", activity_id=activity_id, start="2026-12-08T17:00")
@@ -1266,6 +1266,77 @@ def test_relative_reminder_follows_its_target_without_duplicates(session: Sessio
     statuses = {r.message: r.status for r in session.scalars(select(ReminderRow))}
     assert statuses == {"Médecin dans 30 min": "cancelled", "Prendre la carte": "done"}
     _ = sessionmaker
+
+
+def _reminder_notes(session: Session) -> list[tuple[str, str]]:
+    rows = session.scalars(
+        select(NotificationRow)
+        .where(NotificationRow.kind == "reminder")
+        .order_by(NotificationRow.dedupe_key)
+    )
+    return sorted((n.message, n.title) for n in rows)
+
+
+def test_a_reminder_missed_for_days_is_sent_late_once(session: Session) -> None:
+    """#59: an outage longer than six hours never drops a reminder in silence, at a time, before
+    an activity or recurring (each missed day); one already sent is not sent again."""
+    from tempo.db.models import JobRunRow
+    from tempo.worker.jobs import reminders_job
+
+    seed(session)
+    made = ok(
+        session,
+        "create_event",
+        title="Médecin",
+        scheduling="fixed",
+        start="2026-12-08T15:00",
+        duration_minutes=30,
+        travel_to=False,
+        travel_back=False,
+    )
+    ok(session, "create_reminder", message="Payer", at="2026-12-08T14:00")
+    target = f"activity:{made['activity']['id']}"
+    ok(session, "create_reminder", message="Carte", target_id=target, offset_minutes=30)
+    ok(session, "create_reminder", message="Vitamines", at="2026-12-07T09:00", rrule="FREQ=DAILY")
+    sessions: Any = lambda: _Borrowed(session)  # noqa: E731
+    assert reminders_job(sessions, at(7, 9), TZ) == 1
+    session.merge(JobRunRow(name="reminders", last_success_at=at(7, 9)))
+    session.flush()
+    assert reminders_job(sessions, at(9, 10), TZ) == 4
+    assert reminders_job(sessions, at(9, 10, 1), TZ) == 0
+    assert _reminder_notes(session) == [
+        ("Carte", "Rappel (en retard, prévu le 08/12 à 14:30)"),
+        ("Payer", "Rappel (en retard, prévu le 08/12 à 14:00)"),
+        ("Vitamines", "Rappel"),
+        ("Vitamines", "Rappel (en retard, prévu le 08/12 à 09:00)"),
+        ("Vitamines", "Rappel (en retard, prévu le 09/12 à 09:00)"),
+    ]
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["closed", "begun"])
+def test_a_reminder_that_could_never_be_sent_is_refused(session: Session, closed: bool) -> None:
+    """#59: before an activity closed or already begun, as at a time already past."""
+    seed(session)
+    made = ok(
+        session,
+        "create_event",
+        title="Médecin",
+        scheduling="fixed",
+        start="2026-12-08T15:00",
+        duration_minutes=30,
+        travel_to=False,
+        travel_back=False,
+    )["activity"]["id"]
+    row = session.get(ActivityRow, uuid.UUID(made))
+    assert row is not None
+    if closed:
+        ok(session, "cancel_event", activity_id=made)
+    else:
+        row.earliest_start_at, row.latest_end_at = at(1, 9), at(1, 10)
+        session.flush()
+    said = err(session, "create_reminder", message="Carte", target_id=f"activity:{made}")
+    assert "« Médecin »" in said and "aucun rappel ne partirait" in said
+    assert list(session.scalars(select(ReminderRow))) == []
 
 
 class _Borrowed:

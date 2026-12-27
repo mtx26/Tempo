@@ -210,9 +210,11 @@ ones stay in the history."""
 NEAR_TERM_CHANGE = timedelta(days=7)
 """An iCal change of a class starting within this is notified."""
 REMINDER_GRACE = timedelta(hours=6)
-"""A reminder missed during an outage still fires after a restart, up to this late."""
+"""What the reminder job reads again before its last success (the instants already said are not
+said twice), and how long a reminder still follows its target once begun."""
 LATE_REMINDER = timedelta(minutes=5)
-"""A reminder fired more than this after its due time is marked « en retard »."""
+"""A reminder fired more than this after its due time is marked « en retard » with that time,
+however late (#59)."""
 
 # --- synchronisation ----------------------------------------------------------------------------
 

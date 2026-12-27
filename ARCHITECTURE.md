@@ -94,8 +94,7 @@ Restent à faire, par les étapes du §13 :
   plans mesurés (§12) ;
 - règle 8 : une même demande peut encore donner plusieurs plans de même coût (issue #40), et un
   plan arrêté par le temps n'est pas dit (issue #60) ;
-- règles 10 et 11 : des avis restent ouverts après la disparition de leur sujet (issue #59), et
-  un trajet suivi peut être dit plus d'une fois (issue #61).
+- règle 11 : un trajet suivi peut être dit plus d'une fois (issue #61).
 
 ### Règles détaillées
 
@@ -2261,8 +2260,10 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
 - Rappels utilisateur (`reminder`) : à heure fixe (éventuellement RRULE) ou N minutes avant une
   activité ou un cours ; l'échéance est recalculée depuis la cible à chaque contrôle (un
   déplacement déplace le rappel, une annulation l'annule). Identité = rappel + instant dû :
-  pas de doublon après redémarrage ; un rappel manqué pendant une panne part au redémarrage
-  (jusqu'à 6 h, marqué « en retard » au-delà de 5 min).
+  pas de doublon après redémarrage ; un rappel manqué pendant une panne part au redémarrage,
+  quel que soit le retard, marqué « en retard, prévu le … » au-delà de 5 min ; chaque échéance
+  manquée d'un rappel récurrent aussi (issue #59 : rien n'est abandonné en silence). Un rappel
+  avant une activité close, passée ou déjà commencée est refusé, comme une heure passée.
 - Seuils de présence et de notification, regroupés dans `const.py` : une position du
   téléphone est fiable si elle a moins de 10 min et une précision de 200 m au plus, seuls
   contrôles de sa fiabilité ; la même fraîcheur de 10 min fait d'un instant proche le
@@ -2275,8 +2276,8 @@ Ordre des jobs du worker : [D15](docs/model/behaviour.md#d15--worker-cycle) ; co
   `trip_tracking._uses_position`) ; un départ
   conseillé à moins de 5 min est annoncé « partez maintenant » ; un retard en temps réel est
   signalé à partir de 2 min ; un
-  changement iCal est notifié pour un cours des 7 prochains jours ; un rappel manqué part
-  jusqu'à 6 h plus tard et il est dit « en retard » au-delà de 5 min.
+  changement iCal est notifié pour un cours des 7 prochains jours ; un rappel est dit
+  « en retard » au-delà de 5 min.
 - Rétention quotidienne (`RETENTION_HOUR`) des seules données techniques : notifications lues
   90 j, propositions décidées 180 j, plans remplacés et séances de l'étude et des tâches terminées 30 j,
   tours de conversation et brouillons expirés 7 j, clés d'idempotence 2 j. Les activités sont
@@ -2703,7 +2704,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
   séparation de la spécification et de son journal (étape 2) et le retrait de l'ancien flux
   iCal du worker (étape 6, issue #62) ; de l'étape 3, les défauts et décisions de l'issue #58
   (une seule règle de cohérence, état « à confirmer » déduit). À faire : les séries reliées
-  (fin de l'étape 3, issue #41) et les étapes 4, 5 et 7 (issues #59 à #61).
+  (fin de l'étape 3, issue #41) et les étapes 5 et 7 (issues #60 et #61).
 - **Fait avant l'heure et « un entraînement par jour ».** Un entraînement flexible déclaré
   fait avant l'heure prévue perd sa séance (décision du 23/12) : sans heure connue, il n'est ni
   au calendrier ni compté dans l'entraînement du jour (`service._trained_today`) ; fixe, il
