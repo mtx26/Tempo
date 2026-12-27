@@ -160,7 +160,7 @@ def form_changes(
     if start != shown.start:
         changes["start"] = start.isoformat()
     if (length := _length(start, end)) != _length(shown.start, shown.end):
-        if item.get("type") in WORK_KINDS:
+        if item.get("type") in WORK_KINDS and not item.get("part_of"):
             raise _refused("work_length_not_editable")
         changes["duration_minutes"] = int(length.total_seconds() // 60)
     return changes
@@ -283,10 +283,11 @@ class TempoCalendarEntity(TempoEntity, CalendarEntity):
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        """Cancel an event; « not at that time » for a session of study or of a task."""
+        """Cancel an event, or a session set at a time (its work takes its minutes back); « not
+        at that time » for a session Tempo placed."""
         item, shown = self._item(uid)
         activity = item["activity_id"]
-        if item.get("type") not in WORK_KINDS:
+        if item.get("type") not in WORK_KINDS or item.get("part_of"):
             scope = "following" if recurrence_range else "occurrence"
             await self._change(change("cancel_event", {"activity_id": activity, "scope": scope}))
             return
