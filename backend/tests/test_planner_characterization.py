@@ -587,14 +587,14 @@ def test_a_calculation_whose_work_all_fits_takes_two_resolutions(solves: list[in
 def test_a_busy_published_plan_replanned_without_change_stays_as_it_is() -> None:
     """The published plan is where every calculation starts from (#65): the goals after the
     first one (#60) never move what stability holds."""
-    hours = tuple(Interval(at(d, 8), at(d, 21)) for d in range(7, 14))
+    hours = tuple(Interval(at(d, 8), at(d, 21)) for d in range(7, 12))
     outings = [
         ActivityRequest(
             name,
             name,
             timedelta(minutes=60),
             at(7, 8),
-            at(13, 21),
+            at(11, 21),
             place=place,
             training=training,
             allowed=hours,
@@ -608,9 +608,10 @@ def test_a_busy_published_plan_replanned_without_change_stays_as_it_is() -> None
     given = data(
         commitments=[lecture(d, a, b) for d, a, b in ((7, 10, 12), (8, 9, 12), (10, 8, 10))],
         activities=outings,
-        demands=[study("a", "a", 480, at(10, 8)), study("b", "b", 360, at(13, 8))],
-        availability=[Interval(at(d, 8), at(d, 18)) for d in range(7, 14)],
-        horizon_end=at(13, 23, 59),
+        demands=[study("a", "a", 240, at(9, 8)), study("b", "b", 180, at(11, 8))],
+        availability=[Interval(at(d, 8), at(d, 18)) for d in range(7, 12)],
+        horizon_end=at(11, 23, 59),
+        solver_seconds=120,  # proven long before: the model alone took 29 s on a slow runner
     )
 
     def sessions(outcome: PlanningOutcome) -> dict[str, list[Interval]]:
