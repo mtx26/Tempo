@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from tempo.assistant.catalog import run_operation
 from tempo.db.models import ActivityRow, PlanItemRow
 from tempo.planning.service import replan
-from tests.integration.test_history import do, preview, refused, state, undo_last
+from tests.integration.test_history import do, history, preview, refused, state, undo_last
 from tests.integration.test_operations import ctx
 from tests.integration.test_planning_service import NOW, TZ, at, seed
 from tests.test_engine import FakeRouting
@@ -183,7 +183,7 @@ def test_what_a_session_of_a_task_is_refused(session: Session) -> None:
     own = set_session(session, task, "2026-12-09T09:00")
     when = {"start": "2026-12-10T09:00", "duration_minutes": 60}
     assert "déjà une séance" in refused(session, "create_event", part_of=own, **when)
-    assert "rrule" in refused(
+    assert "répétition" in refused(
         session, "create_event", part_of=task, rrule="FREQ=DAILY;COUNT=2", **when
     )
     assert "non précisés" in refused(session, "create_event", part_of=task, duration_minutes=60)
@@ -219,7 +219,7 @@ def test_split_work_given_a_time_is_told_to_set_a_session(session: Session) -> N
     answer = run_operation(
         ctx(session), "update_event", {"activity_id": task, "start": "2026-12-09T09:00"}
     )
-    assert "part_of" in answer["error"]
+    assert "ajoutez-lui une séance" in answer["error"]
 
 
 def test_activities_held_at_a_time_are_grouped_as_they_are_and_undone(session: Session) -> None:
@@ -338,10 +338,12 @@ def test_work_done_ahead_of_a_session_shortens_it(session: Session, by_block: bo
     if by_block:
         block = select(PlanItemRow.id).where(PlanItemRow.activity_id == uuid.UUID(own))
         said = {"block_id": str(session.scalar(block))}
-    assert do(session, "log_work", **said, minutes=30)["logged_minutes"] == 30
+    said |= {"minutes": 90, "idempotency_key": "k"}
+    assert do(session, "log_work", **said)["logged_minutes"] == 90
+    assert do(session, "log_work", **said)["duplicate"]  # sent again: nothing more
     plan(session)
-    assert placed(session, own) == [(at(10, 9), at(10, 10, 30))]
-    assert total(session, task) == 600 - 30 - 90
+    assert placed(session, own) == [(at(10, 9), at(10, 9, 30))]
+    assert total(session, task) == 600 - 90 - 30
     # The rest of it is then done at its time.
     later = at(10, 10, 35)
     do(session, "report_activity", now=later, activity_id=own, outcome="done")
@@ -384,3 +386,40 @@ def test_a_change_of_length_tells_what_exceeds_the_work(session: Session) -> Non
         do(session, "update_event", activity_id=task, duration_minutes=150)["minutes_over_work"]
         == 30
     )
+
+
+def test_an_element_of_a_service_once_grouped_is_the_user_s(session: Session) -> None:
+    seed(session)
+    alone: dict[str, Any] = {"title": "Devoir", "kind": "study", "splittable": False, **SENT}
+    alone["duration_minutes"] = 120
+    own = do(session, "create_event", **alone)["activity"]["id"]
+    do(session, "update_event", activity_id=own, start="2026-12-10T09:00")
+    session.get_one(ActivityRow, uuid.UUID(own)).user_modified = False  # not by its time alone
+    course(session, fixed_sessions=[own])
+    do(session, "create_event", **{**alone, "duration_minutes": 180})
+    assert do(session, "delete_event", **SENT)["kept"]
+    plan(session)
+    assert placed(session, own) == [(at(10, 9), at(10, 11))]
+
+
+def test_an_undo_never_leaves_a_session_after_the_deadline(session: Session) -> None:
+    seed(session)
+    task = course(session)
+    do(session, "update_event", activity_id=task, deadline="2026-12-20")
+    later = history(session)[0]["id"]
+    own = set_session(session, task, "2026-12-15T09:00")
+    assert "annulez d'abord" in refused(session, "undo_change", change_id=later)
+    do(session, "cancel_event", activity_id=own)
+    removed = history(session)[0]["id"]
+    do(session, "update_event", activity_id=task, deadline="2026-12-13")
+    assert "annulez d'abord" in refused(session, "undo_change", change_id=removed)
+
+
+def test_work_placed_freely_is_not_grouped(session: Session) -> None:
+    seed(session)
+    alone: dict[str, Any] = {"kind": "study", "duration_minutes": 60, "splittable": False}
+    free = do(session, "create_event", title="Lecture", **alone)["activity"]["id"]
+    plan(session)
+    assert placed(session, free)
+    asked = {"title": "Bio", "kind": "study", "duration_minutes": 600, "fixed_sessions": [free]}
+    assert "tenue à une heure" in refused(session, "create_event", **asked)

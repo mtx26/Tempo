@@ -1397,18 +1397,20 @@ def _group(ctx: OpContext, row: ActivityRow, task: ActivityRow) -> None:
     """An activity already in the plan at a time becomes a session of ``task``: what is left of
     it, at the time it is planned at (refused after the task's deadline); its work already logged
     follows."""
-    given = row.start_at or given_at(ctx.session, row.id, ctx.tz)
+    given = given_at(ctx.session, row.id, ctx.tz)
     if given is None or row.split or row.status != "active" or row.series_id or row.part_of:
         raise OpError(
             f"« {row.title} » : seule une étude ou une tâche en cours, d'un seul bloc, tenue à une "
             "heure et hors série devient une séance d'un travail"
         )
+    given = row.start_at or given  # its time over, the plan put it elsewhere since
     row.duration_minutes = remaining(row, logged(ctx.session, [row.id]))
     if given + timedelta(minutes=row.duration_minutes or 0) <= ctx.now:
         raise OpError(f"« {row.title} » : horaire déjà passé, donnez-lui d'abord une heure à venir")
     row.earliest_start_at = min(row.earliest_start_at, task.earliest_start_at)
     row.latest_end_at = task.latest_end_at
     row.kind, row.part_of = task.kind, task.id
+    row.user_modified = True  # the user's: a service that sent it no longer changes it
     ctx.session.execute(
         update(WorkLogRow).where(WorkLogRow.activity_id == row.id).values(activity_id=task.id)
     )
@@ -1422,7 +1424,9 @@ _PART_FIELDS = frozenset(
         *("place_id", "travel_to", "travel_back", "depart_from", "late_allowed"),
     }
 )
-OF_ITS_TASK = "échéance, découpage, travail terminé : sur le travail entier, pas sur une séance"
+OF_ITS_TASK = (
+    "échéance, découpage, répétition, travail terminé : sur le travail entier, pas sur une séance"
+)
 
 
 def _open_task(ctx: OpContext, activity_id: str) -> ActivityRow:
@@ -1439,8 +1443,8 @@ def _create_part(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     """A session of study or of a task at the day and time the user gives (issue #90): an
     activity of one block held there (``_at_time``), whose minutes count in its task."""
     task = _open_task(ctx, body.part_of or "")
-    if other := set(body.model_dump(exclude_defaults=True)) - _PART_FIELDS:
-        raise OpError(f"séance d'un travail : {', '.join(sorted(other))} ne s'y applique pas")
+    if set(body.model_dump(exclude_defaults=True)) - _PART_FIELDS:
+        raise OpError(OF_ITS_TASK)
     begin = None if body.start is None else _local(body.start, ctx.tz)
     minutes = body.duration_minutes
     if minutes is None and begin is not None and body.end is not None:
@@ -1777,8 +1781,8 @@ def _before(ctx: OpContext, part: ActivityRow, end: datetime | None) -> None:
 
 
 SPLIT_TIMES = (
-    "activité en plusieurs séances : ajoutez-lui une séance à cette heure (part_of), ou donnez ses "
-    "heures par une condition"
+    "activité en plusieurs séances : ajoutez-lui une séance à cette heure, ou donnez ses heures "
+    "par une condition"
 )
 """Split work gets no single time: a session of it does (``_create_part``), or its hours are a
 condition of its own (``set_condition``)."""
@@ -2387,6 +2391,10 @@ class WorkIn(Strict):
     undoable=True,
 )
 def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
+    key = None if body.idempotency_key is None else f"user:{body.idempotency_key}"
+    sent = select(ActivityRow).join(WorkLogRow).where(WorkLogRow.idempotency_key == key)
+    if key and (known := ctx.session.scalar(sent)) is not None:  # the same request again
+        return {"logged_minutes": 0, "duplicate": True, "activity": activity_out(known)}
     try:
         if body.block_id is not None:
             block = _session_row(ctx, body.block_id)
@@ -2403,7 +2411,6 @@ def log_work(ctx: OpContext, body: WorkIn) -> dict[str, Any]:
         else:
             row = _work(ctx, body.activity_id)
         minutes = body.minutes
-        key = None if body.idempotency_key is None else f"user:{body.idempotency_key}"
         part = None
         if row.part_of is not None:  # logged on its task
             part = row if _ahead(ctx, row, minutes) else None

@@ -666,7 +666,8 @@ def test_an_error_names_no_tool_and_no_field(session: Session) -> None:
         "travail en minutes : seulement pour l'étude et les tâches (une autre activité se "
         "déclare faite, faite en partie ou manquée)",
         "échéance : pour l'étude et les tâches seulement",
-        "activité en plusieurs séances : ses heures se donnent par une condition",
+        "activité en plusieurs séances : ajoutez-lui une séance à cette heure, ou donnez ses "
+        "heures par une condition",
         "heure fixe ou flexible non précisée",
         "fenêtre non précisée pour un événement flexible",
         "position du téléphone indisponible, trop ancienne ou imprécise : point de départ non "

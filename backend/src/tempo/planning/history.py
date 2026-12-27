@@ -170,19 +170,23 @@ def _elements(session: Session, rows: Iterable[ChangeRow]) -> set[str]:
     and work; a series with every occurrence it has now, those the worker added since included. A
     reminder of an activity, a session set at a time of it, or the order after it, depends only on
     its being there: it shares an element (``there:``) with what adds or removes it, not with its
-    other changes."""
+    other changes. A session set at a time depends on the deadline of its task too (``end:``)."""
     found: set[str] = set()
     series: set[str] = set()
     for row in rows:
         if row.table_name == "activity" and None in (row.before, row.after):
             found |= {f"there:{state['id']}" for state in _states(row)}
+        elif row.table_name == "activity" and (row.before or {}).get("latest_end_at") != (
+            row.after or {}
+        ).get("latest_end_at"):
+            found |= {f"end:{state['id']}" for state in _states(row)}
         for state in _states(row):
             own = state.get("activity_id") if row.table_name in OF_ACTIVITY else None
             found.add(str(own or state[KEYS.get(row.table_name, "id")]))
             if row.table_name == "recurrence_series":
                 series.add(state["id"])
             elif row.table_name == "activity" and state.get("part_of"):
-                found.add(f"there:{state['part_of']}")
+                found |= {f"there:{state['part_of']}", f"end:{state['part_of']}"}
             elif row.table_name == "reminder" and state["target_id"]:
                 found.add(f"there:{state['target_id']}")
             elif row.table_name == "slot":
