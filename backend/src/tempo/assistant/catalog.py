@@ -24,7 +24,7 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import ColumnElement, delete, func, inspect, or_, select
+from sqlalchemy import ColumnElement, delete, func, inspect, or_, select, update
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, object_session
 
@@ -1140,6 +1140,12 @@ class EventIn(Strict):
         "work, the rest still placed by Tempo; title and place by default those of the work, notes "
         "its own",
     )
+    fixed_sessions: list[str] = Field(
+        default=[],
+        description="Study and tasks: ids of study or tasks of one block already held at a time, "
+        "grouped as the sessions of this new one: they keep their id, time, title, place and "
+        "notes, and count in its duration_minutes (the whole work, theirs included)",
+    )
     source: Source | None = None
     external_id: ExternalId | None = Field(
         default=None,
@@ -1313,6 +1319,10 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     today = ctx.now.astimezone(ctx.tz).date()
     if body.deadline is not None and body.deadline < today:
         raise OpError("échéance déjà passée")
+    if body.fixed_sessions and (body.per or body.start or body.duration_minutes is None):
+        raise OpError(
+            "regrouper des séances : un travail et sa durée totale, sans heure ni période"
+        )
     if body.per is not None and (body.deadline or body.window_end):
         raise OpError("un objectif récurrent vise la fin de chaque période : pas d'échéance")
     bounds = _bounds(body)
@@ -1364,7 +1374,30 @@ def _create_work(ctx: OpContext, body: EventIn) -> dict[str, Any]:
     if body.start is not None:  # a time given (user's decisions of 21/12 and 22/12, #43)
         _at_time(ctx, row, _local(body.start, ctx.tz))
     ctx.session.flush()
-    return {"activity": activity_out(row), **written}
+    for activity_id in body.fixed_sessions:
+        _group(ctx, _work(ctx, activity_id), row)
+    grouped = {"grouped_sessions": len(body.fixed_sessions)} if body.fixed_sessions else {}
+    return {"activity": activity_out(row), **written, **grouped}
+
+
+def _group(ctx: OpContext, row: ActivityRow, task: ActivityRow) -> None:
+    """An activity already held at a time becomes a session of ``task``: what is left of it, at
+    the same time (refused after the task's deadline); its work already logged follows."""
+    given = given_at(ctx.session, row.id, ctx.tz)
+    if given is None or row.split or row.status != "active" or row.series_id or row.part_of:
+        raise OpError(
+            f"« {row.title} » : seule une étude ou une tâche en cours, d'un seul bloc, tenue à une "
+            "heure et hors série devient une séance d'un travail"
+        )
+    row.duration_minutes = remaining(row, logged(ctx.session, [row.id]))
+    row.earliest_start_at = min(row.earliest_start_at, task.earliest_start_at)
+    row.latest_end_at = task.latest_end_at
+    row.kind, row.part_of = task.kind, task.id
+    ctx.session.execute(
+        update(WorkLogRow).where(WorkLogRow.activity_id == row.id).values(activity_id=task.id)
+    )
+    _at_time(ctx, row, given)
+    ctx.session.flush()
 
 
 _PART_FIELDS = frozenset(
@@ -1522,10 +1555,10 @@ def create_event(ctx: OpContext, body: EventIn) -> dict[str, Any]:
         body = body.model_copy(update={"title": "Étude"})
     if body.kind in WORK_CATEGORIES:
         return _create_work(ctx, body)
-    if body.per or body.deadline or body.splittable is not None:
+    if body.per or body.deadline or body.splittable is not None or body.fixed_sessions:
         raise OpError(
-            "objectif récurrent, échéance et découpage en séances : pour l'étude et les tâches "
-            "seulement"
+            "objectif récurrent, échéance, séances regroupées et découpage en séances : pour "
+            "l'étude et les tâches seulement"
         )
     if body.scheduling is None:
         raise OpError("heure fixe ou flexible non précisée")

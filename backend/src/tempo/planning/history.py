@@ -263,11 +263,17 @@ def _put_back(session: Session, rows: list[ChangeRow], now: datetime) -> None:
         first.setdefault(key, row.before)
         last[key] = row.after
     keys = sorted(first, key=lambda key: ORDER.index(key[0]))
-    # Created: removed, a row before those it refers to; a series once the occurrences it took
-    # are back in theirs.
+    # Created: removed, a row before those it refers to; a series or a task once the activities
+    # it took are back as they were.
+    took = {
+        str((last[key] or {}).get("part_of"))
+        for key in keys
+        if key[0] == "activity" and first[key] is not None
+    }
     created = [k for k in reversed(keys) if first[k] is None and last[k] is not None]
+    late = [k for k in created if k[0] == "recurrence_series" or k[1] in took]
     for table, value in created:
-        if table != "recurrence_series":
+        if (table, value) not in late:
             _remove(session, table, value)
     session.flush()
     for table, value in keys:
@@ -285,9 +291,8 @@ def _put_back(session: Session, rows: list[ChangeRow], now: datetime) -> None:
         if changed:
             _write(session, table, changed, insert=False, value=value)
     session.expire_all()
-    for table, value in created:
-        if table == "recurrence_series":
-            _remove(session, table, value)
+    for table, value in late:
+        _remove(session, table, value)
     session.flush()
     for table, value in keys:
         if table == "recurrence_series" and first[table, value] is not None:

@@ -220,3 +220,58 @@ def test_split_work_given_a_time_is_told_to_set_a_session(session: Session) -> N
         ctx(session), "update_event", {"activity_id": task, "start": "2026-12-09T09:00"}
     )
     assert "part_of" in answer["error"]
+
+
+def test_activities_held_at_a_time_are_grouped_as_they_are_and_undone(session: Session) -> None:
+    """The way from one task per session to one task: nothing moves, and back."""
+    seed(session)
+    alone: dict[str, Any] = {
+        "kind": "study",
+        "duration_minutes": 120,
+        "notes": "09:00-10:00 | Fiches",
+    }
+    first = do(session, "create_event", title="Bio", start="2026-12-10T09:00", **alone)
+    second = do(
+        session,
+        "create_event",
+        title="Bio (annales)",
+        start="2026-12-11T14:00",
+        place_id="campus",
+        **alone,
+    )
+    own = [first["activity"]["id"], second["activity"]["id"]]
+    do(session, "log_work", activity_id=own[0], minutes=30)
+    do(session, "update_event", activity_id=own[0], start="2026-12-10T09:30")
+    plan(session)
+    before, times = state(session), [placed(session, a) for a in own]
+    asked: dict[str, Any] = {
+        "title": "Bio",
+        "kind": "study",
+        "duration_minutes": 240,
+        "fixed_sessions": own,
+    }
+    reply = preview(session, ("create_event", {**asked, "deadline": "2026-12-12"}))
+    assert "2 séance(s) déjà fixée(s) regroupée(s)" in reply.text
+    task = do(session, "create_event", **asked, deadline="2026-12-12")["activity"]["id"]
+    (work,) = listed(session, text="Bio")
+    assert (work["id"], work["done_minutes"], work["remaining_minutes"]) == (task, 30, 210)
+    assert [(s["id"], s["title"], s["place_id"]) for s in work["fixed_sessions"]] == [
+        (own[0], "Bio", None),
+        (own[1], "Bio (annales)", "campus"),
+    ]
+    undo_last(session)
+    assert state(session) == before
+    task = do(session, "create_event", **asked, deadline="2026-12-12")["activity"]["id"]
+    plan(session)
+    assert [placed(session, a) for a in own] == times and total(session, task) == 0
+
+
+def test_what_cannot_be_grouped(session: Session) -> None:
+    seed(session)
+    free = course(session)
+    asked: dict[str, Any] = {"title": "Bio", "kind": "study", "duration_minutes": 600}
+    assert "tenue à une heure" in refused(session, "create_event", **asked, fixed_sessions=[free])
+    held = do(session, "create_event", **asked, start="2026-12-10T09:00")["activity"]["id"]
+    assert "échéance" in refused(
+        session, "create_event", **asked, fixed_sessions=[held], deadline="2026-12-09"
+    )

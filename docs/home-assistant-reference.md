@@ -242,7 +242,9 @@ profile.
   task (total work and deadline; Tempo places the sessions). Only the fields you change are sent. An
   event of a series changes for that time only.
 - **A study or task session** offers « Not at that time » (its minutes go elsewhere), « Change the
-  whole work » and « Give up this work ».
+  whole work » and « Give up this work ». « Add a session at a given time » sets one yourself, with
+  its own title, length and place; that one is changed or removed alone, and its minutes count in
+  the work.
 - **Preview.** A change is applied at once, unless another item moves, Tempo chose a time, or the
   plan gets a new problem: the page then shows the days before and after, to apply or correct.
   An overlap beyond the days planned (14 by default) is only told when its day comes within them.
@@ -267,13 +269,13 @@ computed again.
 | Add | A personal event in Planning, a training in Training, fixed at that time, with its notes, place and recurrence. An all-day event blocks its days. |
 | Change | Only the fields you change. A flexible event or training moved is held at that time. |
 | Delete an event or a training | Cancelled, kept in the history. |
-| Delete a study or task session | « Not at that time »: its minutes are planned elsewhere, the total work is unchanged. |
+| Delete a study or task session | « Not at that time »: its minutes are planned elsewhere, the total work is unchanged. One you set at a time yourself is removed; Tempo places its minutes again. |
 | An event of a series | Home Assistant asks: this one, or this one and the following. The following ones take the new day and time too; one already changed or deleted alone stays so, and one already begun keeps its time. |
 
 - The location is a place Tempo knows, by name or alias. An unknown one is refused: tell the
   assistant where it is first.
-- Some changes are refused with their reason: a time for one session of work split in several, the
-  length of a study or task session, the recurrence of an existing event, all day to a time (or
+- Some changes are refused with their reason: a time or a length for a session Tempo placed itself
+  (add a session at that time instead), the recurrence of an existing event, all day to a time (or
   back), a study or task session already begun, an event already done, missed or cancelled.
 - Study or tasks with a volume or a deadline are added on [the Tempo page](#the-tempo-page) or in
   conversation, races in conversation.

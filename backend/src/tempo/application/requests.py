@@ -1581,6 +1581,8 @@ def _effect(name: str, result: dict[str, Any], tz: ZoneInfo, session: Session) -
     if rule := result.get("rrule"):
         action += f", {_recurrence(rule, tz)}"
     action += _occurrences(result)
+    if grouped := result.get("grouped_sessions"):
+        action += f", {grouped} séance(s) déjà fixée(s) regroupée(s)"
     if over := result.get("minutes_over_work"):
         action += f", {over} min de plus que le travail restant"
     if "windows" in result:

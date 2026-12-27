@@ -11,6 +11,12 @@ assistant, use [Home Assistant's calendar](home-assistant-reference.md#editing-t
 - « Prévois 15 heures de physique avant vendredi » (*plan 15 hours of physics before Friday*).
 - « J'ai fait 45 minutes de physique » (*I did 45 minutes of physics*), then « En fait c'était
   30 » (*actually it was 30*); « Session terminée » (*session finished*).
+- « Mets une séance de physique jeudi de 9 h à 11 h à la bibliothèque, pour les annales » (*put a
+  physics session on Thursday from 9 to 11 at the library, for past papers*): the session is held
+  at that time, with its own title, place and notes. Its two hours come out of the 15; Tempo
+  places the rest around it. Missed or removed, they go back to the work left.
+- « Regroupe mes séances de physique en une seule tâche » (*group my physics sessions into one
+  task*): the sessions already held at a time keep it, their place and their notes.
 - « J'ai fini mon rapport » (*I finished my report*): the remaining sessions are removed.
 
 ## Add events
@@ -41,7 +47,7 @@ assistant, use [Home Assistant's calendar](home-assistant-reference.md#editing-t
   out, the activity stays without a slot and this is reported. The same goes for
   study or a task in one block, for the work it still needs, as long as it ends before its
   deadline, and for each occurrence of a flexible series. Work split in sessions keeps its
-  time open: give it a condition instead.
+  time open: give it a session at that time, or a condition.
 - Started items never move. A conflict between them and fixed commitments is notified, and
   nothing moves.
 - « Réorganise toute ma semaine » (*reorganise my whole week*) asks for a global

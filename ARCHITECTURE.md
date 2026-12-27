@@ -200,8 +200,9 @@ Restent à faire, par les étapes du §13 :
   envoyés ; une occurrence d'une série se change ou se supprime seule, ou avec les suivantes. Supprimer une
   séance d'étude ou de tâche veut dire « pas à ce moment-là » : une condition évitée stricte de
   son activité couvre ce créneau et ses minutes sont placées ailleurs, le total ne change pas.
-  Refusés avec leur raison : une heure pour une seule séance d'un travail découpé, la durée
-  d'une séance de travail, la règle de répétition, le passage entre journée entière et heure,
+  Une séance fixée d'un travail (`part_of`) se déplace, s'allonge et se supprime seule.
+  Refusés avec leur raison : une heure pour une séance que Tempo a placée d'un travail découpé,
+  sa durée, la règle de répétition, le passage entre journée entière et heure,
   une séance de travail commencée, un élément clos, un lieu inconnu. « Trajets » ne se modifie
   pas. Le droit de modifier est celui de Home Assistant sur ces entités.
 - **Page « Tempo » de Home Assistant** (décision de l'utilisateur du 26/12, #77,
@@ -645,7 +646,7 @@ Contrat (implémenté) :
 | Domaine | Opérations |
 |---|---|
 | Lecture | `get_context`, `get_schedule`, `free_time` (temps libre sur une période : les trous du planning publié ; cours suivis, activités fixes, séances placées, flexibles comprises, et trajets occupés ; la nuit est libre ; un cours où l'utilisateur est absent et un événement d'une journée informatif ne bloquent rien ; décisions du 04/12 et du 07/12), `get_summary` (dont, issue #22, `departures` : le premier trajet encore à venir d'aujourd'hui et de demain, jours locaux, `status` `planned` / `none` (aucun trajet, calcul en ordre) / `unavailable` (aucun itinéraire, ou dernier recalcul en échec, ou jamais calculé : jamais lu comme « pas de trajet »), départ conseillé, étapes (lignes, arrêts, quais), `computed_at`, `information_at` ; `home` : le lieu d'où part le premier trajet, sinon la base du jour ; `class_changes` : changements de cours encore à venir relevés par la synchronisation sur 2 jours (`CLASS_CHANGES_PAST`, lus dans son audit), le dernier par cours, typés `moved`, `changed`, `disappeared` (à vérifier : la source ne dit pas pourquoi ; une panne ou un flux suspect ne retire rien) ou `restored`, avec l'identifiant stable `activity:<id>`, les heures d'avant le changement (`previous_start`, `previous_end`) et la salle telle que l'agenda l'écrit (`room`), issue #38), `list_activities` (séances, travail fait et restant de l'étude et des tâches ; sans date : à venir et tout le travail ouvert ; filtre `source`, identifiant `external_id` et début planifié `planned_start` de chaque élément, issue #42), `list_places`, `get_location`, `get_rules` (ses conditions : celles des activités encore à faire, et les autres sauf celles dont toutes les plages sont datées et passées), `list_proposals`, `list_notifications`, `list_reminders`, `explain_plan`, `get_sources_status`, `get_history` (les changements, du plus récent au plus ancien, par pages : §9). `get_schedule`, `free_time` et `explain_plan` ajoutent `replan_pending` tant qu'un changement (d'un service, ou du tour en cours) attend son recalcul : le plan lu ne le compte pas encore (issue #68) |
-| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; heure `start` d'une activité flexible d'un seul bloc, travail compris : placée et tenue à cette heure par une condition stricte ; étude et tâches : estimation, échéance, découpage, `completed` ; `restore` restaure une activité annulée, et sur une activité qui ne l'est pas il n'y a rien à restaurer : le reste de la demande s'applique, #58), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité ; fait avant l'heure prévue : accepté), `log_work` (séance entière ou partielle, minutes, correction négative) |
+| Activités (une seule famille) | `create_event` (étude ou tâche : durée totale, échéance `deadline`, fractionnable et bornes des séances, objectif récurrent `per`, ou séance d'un travail à une heure donnée `part_of` ; événement fixe/flexible, journée entière occupée/informative, plusieurs jours, RRULE, distanciel ; entraînement, compétition), `update_event` (portée occurrence / suivantes / série ; heure `start` d'une activité flexible d'un seul bloc, travail compris : placée et tenue à cette heure par une condition stricte ; étude et tâches : estimation, échéance, découpage, `completed` ; `restore` restaure une activité annulée, et sur une activité qui ne l'est pas il n'y a rien à restaurer : le reste de la demande s'applique, #58), `cancel_event`, `delete_event` (élément d'un service : `source`, `external_id` ; `create_event` les accepte aussi), `report_activity` (séance commencée de l'étude ou d'une tâche, sinon l'activité ; fait avant l'heure prévue : accepté), `log_work` (séance entière ou partielle, minutes, correction négative) |
 | Lieux et règles | `upsert_place` (dont alias ajoutés ou retirés), `delete_place`, `update_settings`, `set_condition` (crée, ou remplace par id : un remplacement réécrit toute la condition, un champ non redonné reprend sa valeur par défaut, la source est gardée), `delete_condition`, `set_planned_location`, `clear_planned_location`, `set_residence_alternation` (tours égaux), `set_base_locations` (rythmes quelconques), `set_residence_switch` (heure d'un seul jour de changement), `clear_residence_alternation`, `get_residence_schedule`, `find_address`, `set_place_access`, `clear_place_access` (point d'accès permanent ou daté), `set_exam`, `set_class_attendance` (une occurrence de cours : absent, sans trajet et temps libéré ; partielle, arrivée plus tard ou départ plus tôt aux heures dites, dans le cours ; entière, retour à la normale ; le cours lui-même ne change jamais) |
 | Rappels et validation | `create_reminder`, `cancel_reminder`, `acknowledge_notification` (Home Assistant seulement, à la remise : pas un outil des assistants, décision du 19/12 ; la décision sur une proposition passe par l'outil de contrôle `decide_proposal` de la conversation, hors catalogue) |
 | Planning et transport | `plan_now` (local / global, simulation `dry_run`), `search_journey` |
@@ -657,7 +658,7 @@ Contrat (implémenté) :
 
 Diagrammes des données persistantes : [D04](docs/model/data.md#d04--activities-plan-and-requests) (activités, plan, demandes) et [D17](docs/model/data.md#d17--places-and-presence) (lieux et présence).
 
-Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic jusqu'à `0044`) :
+Correspondance avec PostgreSQL (`db/models.py`, migrations Alembic jusqu'à `0050`) :
 `activity` (la seule sorte de donnée planifiée : catégories `study`, `task`, `training`,
 `race`, `personal`, `class` ; `scheduling` fixe/flexible ; une compétition est toujours fixe
 par contrainte de base ; un cours est une activité fixe de catégorie `class`, écrite par la
@@ -746,6 +747,20 @@ Règles du modèle :
   si l'objectif devient découpé (issue #41) ; « celle-ci et les
   suivantes » depuis la période en cours d'un objectif change aussi cette période, son heure
   tenue exceptée ; décisions de l'utilisateur du 21/12, du 22/12 et du 23/12) et les comptes rendus.
+- Séance fixée d'un travail (demande de l'utilisateur du 27/12, issue #90) : une étude ou une
+  tâche peut avoir des séances à un jour et une heure précis. Chacune est une activité d'un seul
+  bloc tenue à son heure (`ops.given_time`), avec son titre, son lieu, ses trajets et ses notes,
+  rattachée à son travail par `part_of`. `create_event` (`part_of`, `start`, durée) l'ajoute,
+  `update_event` la déplace, `cancel_event` la retire ; `create_event` avec `fixed_sessions`
+  regroupe en un travail des études ou tâches déjà tenues à une heure, qui gardent identifiant,
+  heure, lieu et notes (leur travail déjà noté passe au nouveau). Ouverte, ses minutes sont ôtées de ce que Tempo place
+  librement (`ops.set_minutes`) ; faite, elles s'enregistrent sur le travail ; manquée, faite en
+  partie, retirée, ou passée sans avoir eu de créneau, ce qui n'est pas fait redevient du
+  travail à placer. L'échéance, le découpage et la fin sont ceux du travail entier : une séance
+  après l'échéance est refusée, un travail terminé (son total atteint compris) ou annulé clôt ses
+  séances. Des séances fixées au-delà du travail restant sont acceptées et dites dans l'aperçu ;
+  le total ne change que si l'utilisateur le demande. `list_activities` montre un seul travail,
+  ses séances fixées dedans (`fixed_sessions`).
 - Étude et tâches (catégories de travail, `const.WORK_CATEGORIES`) : le reste dû = durée −
   somme du `work_log` de l'activité (aucun cache, une seule fonction `domain.ops.logged` et
   `remaining`) ; l'atteindre la termine (`done`) et une
@@ -2663,7 +2678,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 | B14 Notifications | Partiel | Rappel relatif qui suit sa cible, sans doublon ; une notification en direct par trajet, ouverte `departure_notice_minutes` (60) avant le départ (#6) ; « Tu vas au cours ? » avec des boutons qui répondent à Lia ; questions et problèmes par Lia (#36 ; `test_lia_inbox.py`, `homeassistant/tests/test_notify_bridge.py`) ; livraison aux téléphones choisis, demande de position au seul téléphone du tracker (#46). **Non vérifié en vrai** : avec la vraie boucle de Lia et son modèle, sur un vrai téléphone, et sur un vrai trajet (notification en direct, départ, à bord, fin, bus manqué : #46, #10, #4, #6). |
 | B15 Autonomie | Vérifié (hors ligne) | Jobs testés sans LLM ; endurance : la vraie fonction `tick` du worker sur 7 jours simulés par pas de 10 min, PostgreSQL réel, cours déplacé dans son agenda, panne de routage, travail déclaré chaque soir : jobs sains, rappels émis une fois par échéance, aucune séance sur un cours, croissance bornée, cycle le plus long sous `2 × WORKER_SOLVER_SECONDS` (`tests/integration/test_soak.py`). Durée réelle d'un cycle : à remesurer, jamais mesurée en temps réel sur le serveur (« Mesures de référence »). |
 | B16 Explication | Vérifié | `explain_plan`, `get_sources_status`, `get_history` (catalogue ; `test_decisions.py`, `test_operations.py`, `test_catalog_characterization.py`). Annulation d'un changement : `test_history.py` ; **non vérifiée en vrai** avec Lia (#80). |
-| B17 Fiabilité | Partiel | PostgreSQL 16 réel ; migrations : schéma fusionné `0037`, puis `0038` à `0049`, montée et descente au-dessus de `0037`, migrations concurrentes (`tests/integration/test_persistence.py`) ; jetons distincts (`config.py`) ; pile Swarm `assistant` dans mtx26/infrastructure (`portainer/assistant/`), suivie par Git via Portainer ; images `tempo-backend` et `tempo-routing` testées sur `main`, puis promues `X.Y.Z` par l'étiquette `vX.Y.Z` (docs/releasing.md) ; `postgres:16.16-alpine3.24` épinglée ; intégration installée par HACS depuis ce dépôt. Sauvegarde et `restore_drill.sh` : dans mtx26/infrastructure (`portainer/assistant/backup/`), exercés le 01/12 contre une base jetable. **Non fait** : exercice de restauration sur le serveur de production (à vérifier dans mtx26/infrastructure). |
+| B17 Fiabilité | Partiel | PostgreSQL 16 réel ; migrations : schéma fusionné `0037`, puis `0038` à `0050`, montée et descente au-dessus de `0037`, migrations concurrentes (`tests/integration/test_persistence.py`) ; jetons distincts (`config.py`) ; pile Swarm `assistant` dans mtx26/infrastructure (`portainer/assistant/`), suivie par Git via Portainer ; images `tempo-backend` et `tempo-routing` testées sur `main`, puis promues `X.Y.Z` par l'étiquette `vX.Y.Z` (docs/releasing.md) ; `postgres:16.16-alpine3.24` épinglée ; intégration installée par HACS depuis ce dépôt. Sauvegarde et `restore_drill.sh` : dans mtx26/infrastructure (`portainer/assistant/backup/`), exercés le 01/12 contre une base jetable. **Non fait** : exercice de restauration sur le serveur de production (à vérifier dans mtx26/infrastructure). |
 
 ### Limites et écarts connus
 
@@ -2830,7 +2845,7 @@ vérifier » marque un fait repris d'un relevé antérieur, sans nouveau contrô
 
 - **Versions.** La version du code se lit dans `backend/pyproject.toml` et
   `custom_components/tempo/manifest.json`, celle en production dans mtx26/infrastructure
-  (`portainer/assistant/stack.yml`) ; dernière migration : `0049_undoable_history`.
+  (`portainer/assistant/stack.yml`) ; dernière migration : `0050_sessions_at_a_time`.
 - **CI.** Chaque release pose `X.Y.Z` et `latest` sur les images de `main` déjà testées
   (`.github/workflows/ci.yml`) ; Claude Code à la demande est présent
   (`.github/workflows/claude.yml`) ; la validation HACS ignore encore `topics`
