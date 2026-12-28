@@ -102,7 +102,7 @@ jobs:
         run: uv sync --locked
       - name: Tests
         run: |
-          uv run pytest -q -n auto --shard ${{ matrix.part }}/${{ strategy.job-total }} --durations=60 \
+          uv run pytest -q -n auto --shard ${{ matrix.part }}/${{ strategy.job-total }} --durations=15 \
             --cov=tempo --cov-report= --cov-fail-under=0
           mv .coverage coverage.${{ matrix.part }}
       - uses: actions/upload-artifact@v4
@@ -136,7 +136,7 @@ jobs:
           merge-multiple: true
       - name: Threshold of pyproject.toml, on the parts together
         run: |
-          uv run coverage combine parts
+          uv run coverage combine parts/*
           uv run coverage report
 
   images:
