@@ -6,6 +6,7 @@ which is wrong across DST changes. Day boundaries are LOCAL wall-clock midnights
 timezone (DST-safe: built with ``datetime.combine``, never midnight + offset).
 """
 
+import pytest  # noqa: F401, I001
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
