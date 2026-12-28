@@ -8,8 +8,9 @@ rebuilds nothing.
    `uv lock` in `backend/`, and set the same version in
    [`custom_components/tempo/manifest.json`](../custom_components/tempo/manifest.json). The
    integration's tests fail when the two versions differ.
-2. Push `main` and wait for its CI to pass.
-3. Tag that commit with an annotated tag whose message is the short release notes, and push
+2. Merge that change into `main` through a pull request, as `main` only accepts commits whose CI
+   passed, and wait for the CI of `main` to pass.
+3. Tag the merge commit with an annotated tag whose message is the short release notes, and push
    the tag:
 
    ```bash

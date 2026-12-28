@@ -89,6 +89,8 @@ runs:
    six (`pytest --shard 1/6`, [`tests/conftest.py`](../backend/tests/conftest.py)), then at least
    90 % coverage by the six together. The Home Assistant contract test and the conversation
    corpus are included.
+4. On a pull request, both images are built without being published, and every module of the
+   backend loads in its image: a dependency declared only for development is missing there.
 
 Image publication and releases: [container image contract](container-images.md) and
 [releasing](releasing.md).
