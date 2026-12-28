@@ -85,8 +85,10 @@ runs:
 1. Ruff format and lint, mypy, the import contracts.
 2. `pip-audit` on the locked dependencies. It skips Lia itself (a git dependency, not on PyPI);
    Lia's PyPI dependencies are audited.
-3. pytest in parallel on the production's PostgreSQL 16 image, with at least 90 % coverage. The
-   Home Assistant contract test and the conversation corpus are included.
+3. pytest on the production's PostgreSQL 16 image, in six parallel jobs that each run one test in
+   six (`pytest --shard 1/6`, [`tests/conftest.py`](../backend/tests/conftest.py)), then at least
+   90 % coverage by the six together. The Home Assistant contract test and the conversation
+   corpus are included.
 
 Image publication and releases: [container image contract](container-images.md) and
 [releasing](releasing.md).
